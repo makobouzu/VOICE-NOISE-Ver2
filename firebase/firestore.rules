@@ -1,0 +1,31 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /recordings/{id} {
+      // 誰でも閲覧可（公開アーカイブ）
+      allow read: if true;
+
+      // 匿名ログイン済みユーザーのみ作成可。形式を検証する
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.mode in ['voice', 'noise']
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 80
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 500
+        && request.resource.data.path is list
+        && request.resource.data.path.size() > 0
+        && request.resource.data.path.size() <= 1500
+        && request.resource.data.levels is list
+        && request.resource.data.levels.size() <= 6100
+        && request.resource.data.duration is number
+        && request.resource.data.duration <= 610
+        && request.resource.data.audioPath.matches('recordings/' + request.auth.uid + '/.*')
+        && request.resource.data.createdAt == request.time;
+
+      // 編集・削除は管理者（Firebaseコンソール / Admin SDK）のみ
+      allow update, delete: if false;
+    }
+  }
+}

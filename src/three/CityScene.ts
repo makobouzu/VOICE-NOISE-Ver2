@@ -1,0 +1,465 @@
+import * as THREE from "three";
+import { MapControls } from "three/addons/controls/MapControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import type { Mode } from "@/lib/config";
+import { distanceM, getOrigin, setOrigin, toLocal } from "@/lib/geo";
+import type { PathPoint, Recording } from "@/lib/recordings";
+import {
+  createBuildingMaterial,
+  createEdgeMaterial,
+  createGround,
+  createProceduralCity,
+  createTilesCity,
+  type CityHandle,
+} from "./city";
+import { Heatmap } from "./heatmap";
+import { SignalShader } from "./post";
+import { buildRecVisual, disposeVisual, lineMaterials, type RecVisual } from "./recordings";
+import { COLORS, U } from "./theme";
+import { Traffic } from "./traffic";
+
+export type Filter = "all" | Mode;
+
+/** recordings farther than this from the current origin are not drawn */
+const DRAW_RADIUS_M = 20_000;
+
+export interface SceneStats {
+  fps: number;
+  city: string;
+  attribution: string;
+  heading: number;
+  target: { x: number; z: number };
+  dist: number;
+}
+
+export class CityScene {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera: THREE.PerspectiveCamera;
+  readonly controls: MapControls;
+  private composer: EffectComposer;
+  private signal: ShaderPass;
+  private timer = new THREE.Timer();
+  private raf = 0;
+  private disposed = false;
+
+  private buildingMat = createBuildingMaterial();
+  private edgeMat = createEdgeMaterial();
+  private city: CityHandle | null = null;
+  private heatmap = new Heatmap(2600, window.innerWidth < 760 ? 28 : 20);
+  private traffic = new Traffic();
+  private recGroup = new THREE.Group();
+  private visuals = new Map<string, RecVisual>();
+  private live: RecVisual | null = null;
+  private playhead: THREE.Mesh;
+  private you: THREE.Group;
+  private lastList: Recording[] = [];
+
+  private modeTarget = 0;
+  private filter: Filter = "all";
+  private selectedId: string | null = null;
+  private routeShown = false;
+  private follow: THREE.Vector3 | null = null;
+  private level = 0;
+  private levelKind: Mode = "voice";
+  private idleGlitch = 0;
+  private fps = 60;
+
+  private raycaster = new THREE.Raycaster();
+  private pointer = new THREE.Vector2();
+  private downAt = { x: 0, y: 0, t: 0 };
+  onPick?: (id: string | null) => void;
+
+  constructor(private container: HTMLElement) {
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setSize(w, h);
+    container.appendChild(this.renderer.domElement);
+
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 1, 12000);
+    this.camera.position.set(-520, 460, -780);
+
+    this.controls = new MapControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.07;
+    this.controls.maxPolarAngle = THREE.MathUtils.degToRad(82);
+    this.controls.minDistance = 40;
+    this.controls.maxDistance = 4200;
+    this.controls.autoRotate = true;
+    this.controls.autoRotateSpeed = 0.25;
+    this.controls.target.set(0, 0, 0);
+    this.controls.addEventListener("start", () => {
+      this.controls.autoRotate = false;
+      this.follow = null;
+    });
+
+    U.uFogColor.value.copy(COLORS.voiceBg);
+    this.scene.background = COLORS.voiceBg.clone();
+
+    this.scene.add(createGround());
+    this.scene.add(this.heatmap.object);
+    this.scene.add(this.traffic.object);
+    this.scene.add(this.recGroup);
+
+    this.playhead = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.6, 1.6, 70, 8).translate(0, 35, 0),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthTest: false }),
+    );
+    this.playhead.visible = false;
+    this.playhead.renderOrder = 11;
+    this.scene.add(this.playhead);
+
+    this.you = createYouMarker();
+    this.you.visible = false;
+    this.scene.add(this.you);
+
+    this.loadCity(getOrigin());
+
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.signal = new ShaderPass(SignalShader);
+    this.composer.addPass(this.signal);
+    this.composer.addPass(new OutputPass());
+    this.resize();
+
+    window.addEventListener("resize", this.resize);
+    const el = this.renderer.domElement;
+    el.addEventListener("pointerdown", this.onDown);
+    el.addEventListener("pointerup", this.onUp);
+    el.addEventListener("pointermove", this.onMove);
+
+    this.loop();
+  }
+
+  /* -------------------------------------------------------------- city */
+  private loadCity(origin: { lat: number; lng: number; alt?: number | null }) {
+    if (this.city) {
+      this.scene.remove(this.city.object);
+      this.city.dispose();
+      this.city = null;
+    }
+    const fallback = () => {
+      if (this.city?.kind === "procedural") return;
+      if (this.city) {
+        this.scene.remove(this.city.object);
+        this.city.dispose();
+      }
+      this.city = createProceduralCity(this.buildingMat, this.edgeMat);
+      this.scene.add(this.city.object);
+    };
+    try {
+      this.city = createTilesCity(origin, this.renderer, this.camera, this.buildingMat, this.edgeMat, (err) => {
+        console.warn("[city] tileset failed, using procedural city", err);
+        fallback();
+      });
+    } catch (e) {
+      console.warn(e);
+      this.city = null;
+    }
+    if (this.city) this.scene.add(this.city.object);
+    else fallback();
+  }
+
+  /* --------------------------------------------------------- public API */
+
+  /** Re-centre the whole world on a new lat/lng (user's GPS, or a far-away recording). */
+  setOrigin(lat: number, lng: number, alt?: number | null) {
+    const o = getOrigin();
+    if (distanceM(o, { lat, lng }) < 30 && this.city) return;
+    setOrigin(lat, lng);
+    this.loadCity({ lat, lng, alt });
+    // rebuild every recording in the new local frame
+    for (const v of this.visuals.values()) {
+      this.recGroup.remove(v.group);
+      disposeVisual(v);
+    }
+    this.visuals.clear();
+    this.setRecordings(this.lastList);
+    if (this.selectedId) this.setSelected(this.selectedId);
+    // jump camera to the new origin keeping the viewing angle
+    const off = this.camera.position.clone().sub(this.controls.target);
+    this.controls.target.set(0, 0, 0);
+    this.camera.position.copy(off.setLength(Math.min(off.length(), 700)));
+    this.follow = null;
+  }
+
+  /** user's live GPS position ("you are here") */
+  setUser(fix: { lat: number; lng: number; acc: number } | null) {
+    if (!fix) {
+      this.you.visible = false;
+      return;
+    }
+    const p = toLocal(fix.lat, fix.lng);
+    this.you.position.set(p.x, 0, p.z);
+    this.you.userData.acc = fix.acc;
+    this.you.visible = true;
+  }
+
+  /** move the camera to the user marker */
+  flyToUser(dist = window.innerWidth < 760 ? 640 : 460) {
+    if (!this.you.visible) return false;
+    this.flyTo(this.you.position.x, this.you.position.z, dist);
+    return true;
+  }
+
+  setMode(mode: Mode) {
+    this.modeTarget = mode === "noise" ? 1 : 0;
+  }
+
+  setFilter(f: Filter) {
+    this.filter = f;
+    this.applyVisibility();
+  }
+
+  setRecordings(list: Recording[]) {
+    this.lastList = list;
+    const o = getOrigin();
+    const near = list.filter((r) => distanceM(o, r.path[0]) < DRAW_RADIUS_M);
+    const keep = new Set(near.map((r) => r.id));
+    for (const [id, v] of this.visuals) {
+      if (!keep.has(id)) {
+        this.recGroup.remove(v.group);
+        disposeVisual(v);
+        this.visuals.delete(id);
+      }
+    }
+    for (const r of near) {
+      if (this.visuals.has(r.id)) continue;
+      const v = buildRecVisual(r);
+      v.rec = r;
+      v.pin.userData.recId = r.id;
+      this.visuals.set(r.id, v);
+      this.recGroup.add(v.group);
+    }
+    this.heatmap.setRecordingSpots(near.slice(0, 8).map((r) => toLocal(r.path[0].lat, r.path[0].lng)));
+    this.applyVisibility();
+  }
+
+  setSelected(id: string | null) {
+    if (id !== this.selectedId) this.routeShown = false;
+    this.selectedId = id;
+    this.applyVisibility();
+    if (id) {
+      const v = this.visuals.get(id);
+      if (v) this.flyTo(v.local[0].x, v.local[0].z, window.innerWidth < 760 ? 560 : 380);
+    } else {
+      this.playhead.visible = false;
+    }
+  }
+
+  /** reveal the selected recording's route (called when playback starts) and frame it */
+  showRoute(on: boolean) {
+    const was = this.routeShown;
+    this.routeShown = on;
+    this.applyVisibility();
+    const v = this.selectedId ? this.visuals.get(this.selectedId) : null;
+    if (on && !was && v) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of v.local) {
+        minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+        minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+      }
+      const extent = Math.max(maxX - minX, maxZ - minZ);
+      const k = window.innerWidth < 760 ? 1.9 : 1.4;
+      this.flyTo((minX + maxX) / 2, (minZ + maxZ) / 2, Math.max(window.innerWidth < 760 ? 420 : 300, extent * k));
+    }
+  }
+
+  /** 0..1 playback progress for the selected recording (-1 = none) */
+  setPlayProgress(frac: number) {
+    const v = this.selectedId ? this.visuals.get(this.selectedId) : null;
+    if (!v) return;
+    v.setProgress(frac);
+    if (frac < 0) {
+      this.playhead.visible = false;
+      return;
+    }
+    const pts = v.local;
+    let i = 1;
+    while (i < pts.length - 1 && pts[i].tf < frac) i++;
+    const a = pts[i - 1];
+    const b = pts[i];
+    const k = b.tf > a.tf ? (frac - a.tf) / (b.tf - a.tf) : 0;
+    this.playhead.position.set(a.x + (b.x - a.x) * k, 0, a.z + (b.z - a.z) * k);
+    (this.playhead.material as THREE.MeshBasicMaterial).color.set(v.rec?.mode === "noise" ? COLORS.noiseAccent : COLORS.voiceAccent);
+    this.playhead.visible = true;
+  }
+
+  /** live recording path (null to clear) */
+  setLive(path: PathPoint[] | null, mode: Mode, levels: number[]) {
+    if (this.live) {
+      this.recGroup.remove(this.live.group);
+      disposeVisual(this.live);
+      this.live = null;
+    }
+    if (!path || path.length === 0) return;
+    void levels;
+    this.live = buildRecVisual({ mode, path }, true);
+    this.recGroup.add(this.live.group);
+    const last = toLocal(path[path.length - 1].lat, path[path.length - 1].lng);
+    this.follow = new THREE.Vector3(last.x, 0, last.z);
+  }
+
+  /** audio level 0..1 → visuals (ripple in VOICE, glitch in NOISE) */
+  setLevel(level: number, kind: Mode) {
+    this.level = level;
+    this.levelKind = kind;
+  }
+
+  flyTo(x: number, z: number, dist = 500) {
+    this.controls.autoRotate = false;
+    this.follow = new THREE.Vector3(x, 0, z);
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    this.flyDist = dist;
+    this.flyDir = dir;
+  }
+  private flyDist = 0;
+  private flyDir: THREE.Vector3 | null = null;
+
+  getTarget() {
+    return { x: this.controls.target.x, z: this.controls.target.z };
+  }
+
+  getStats(): SceneStats {
+    const d = this.camera.position.clone().sub(this.controls.target);
+    return {
+      fps: this.fps,
+      city: this.city ? this.city.label : "LOADING",
+      attribution: this.city?.attribution ?? "",
+      heading: (THREE.MathUtils.radToDeg(Math.atan2(-d.x, -d.z)) + 360) % 360,
+      target: this.getTarget(),
+      dist: d.length(),
+    };
+  }
+
+  /* ----------------------------------------------------------- internals */
+  private applyVisibility() {
+    for (const [id, v] of this.visuals) {
+      const mode = v.rec?.mode;
+      v.group.visible = this.filter === "all" || this.filter === mode;
+      const sel = this.selectedId;
+      v.setState(!sel ? "normal" : sel === id ? "selected" : "dim");
+      v.setRouteVisible(sel === id && this.routeShown);
+    }
+  }
+
+  private pick(clientX: number, clientY: number): string | null {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const pins = [...this.visuals.values()].filter((v) => v.group.visible).map((v) => v.pin);
+    const hit = this.raycaster.intersectObjects(pins, false)[0];
+    return (hit?.object.userData.recId as string) ?? null;
+  }
+
+  private onDown = (e: PointerEvent) => {
+    this.downAt = { x: e.clientX, y: e.clientY, t: performance.now() };
+  };
+  private onUp = (e: PointerEvent) => {
+    const moved = Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y);
+    if (moved > 6 || performance.now() - this.downAt.t > 500) return;
+    const id = this.pick(e.clientX, e.clientY);
+    if (id || e.pointerType === "mouse") this.onPick?.(id);
+  };
+  private onMove = (e: PointerEvent) => {
+    if (e.pointerType !== "mouse" || e.buttons) return;
+    this.renderer.domElement.style.cursor = this.pick(e.clientX, e.clientY) ? "pointer" : "grab";
+  };
+
+  private resize = () => {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    this.camera.aspect = w / h;
+    this.camera.fov = w < h ? 58 : 42; // portrait phones: wider view
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    lineMaterials.forEach((m) => m.resolution.set(w, h));
+    const pr = this.renderer.getPixelRatio();
+    (this.signal.uniforms.uRes.value as THREE.Vector2).set(w * pr, h * pr);
+  };
+
+  private loop = () => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.loop);
+    this.timer.update();
+    const dt = Math.min(this.timer.getDelta(), 0.1);
+    const t = this.timer.getElapsed();
+    this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * 0.05;
+
+    // mode cross-fade
+    const m = U.uMode.value + (this.modeTarget - U.uMode.value) * Math.min(1, dt * 3);
+    U.uMode.value = m;
+    U.uTime.value = t;
+    U.uFogColor.value.copy(COLORS.voiceBg).lerp(COLORS.noiseBg, m);
+    (this.scene.background as THREE.Color).copy(U.uFogColor.value);
+
+    // audio-reactive
+    const lv = Math.min(1, this.level);
+    U.uLevel.value += (lv - U.uLevel.value) * Math.min(1, dt * 12);
+    this.idleGlitch = Math.random() < 0.006 ? 0.1 + Math.random() * 0.2 : this.idleGlitch * 0.82;
+    const glitch = this.levelKind === "noise" ? lv * 0.9 : 0;
+    this.signal.uniforms.uGlitch.value = Math.max(glitch, m * this.idleGlitch * 0.5);
+    this.signal.uniforms.uRipple.value = this.levelKind === "voice" ? lv : 0;
+    this.signal.uniforms.uTime.value = t;
+
+    // camera follow / fly
+    if (this.follow) {
+      const tgt = this.controls.target;
+      const k = Math.min(1, dt * 2.5);
+      const delta = this.follow.clone().sub(tgt).multiplyScalar(k);
+      tgt.add(delta);
+      this.camera.position.add(delta);
+      if (this.flyDir && this.flyDist) {
+        const want = tgt.clone().add(this.flyDir.clone().multiplyScalar(this.flyDist));
+        this.camera.position.lerp(want, k * 0.6);
+        if (this.camera.position.distanceTo(want) < 2) this.flyDist = 0;
+      }
+    }
+
+    if (this.you.visible) {
+      const ring = this.you.children[0];
+      const k = (t * 0.6) % 1;
+      ring.scale.setScalar(4 + k * 26);
+      ((ring as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - k);
+      const c = m > 0.5 ? 0xffffff : 0x0b0b0c;
+      this.you.children.forEach((o) => ((o as THREE.Mesh).material as THREE.MeshBasicMaterial).color.setHex(c));
+    }
+
+    this.controls.update();
+    this.heatmap.update(dt);
+    this.traffic.update(dt);
+    this.city?.update(this.camera);
+    this.composer.render();
+  };
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener("resize", this.resize);
+    this.controls.dispose();
+    this.city?.dispose();
+    for (const v of this.visuals.values()) disposeVisual(v);
+    this.composer.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}
+
+function createYouMarker() {
+  const g = new THREE.Group();
+  const mk = (geo: THREE.BufferGeometry, opacity: number) => {
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ transparent: true, opacity, depthTest: false, side: THREE.DoubleSide }));
+    m.renderOrder = 12;
+    return m;
+  };
+  g.add(mk(new THREE.RingGeometry(0.9, 1, 48).rotateX(-Math.PI / 2), 0.7)); // pulse
+  g.add(mk(new THREE.CircleGeometry(4, 32).rotateX(-Math.PI / 2).translate(0, 0.3, 0), 1)); // dot
+  g.add(mk(new THREE.CylinderGeometry(0.5, 0.5, 60, 6).translate(0, 30, 0), 0.8)); // beam
+  return g;
+}

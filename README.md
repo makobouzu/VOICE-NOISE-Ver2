@@ -1,0 +1,336 @@
+# VOICE | NOISE
+
+AIノイズキャンセリングフィルターが「人の声」と判定した音（VOICE）と、「ノイズ」として捨てた音（NOISE）を別々に収集し、3Dの都市にアーカイブするスマホ向けWebアプリ。
+
+- サイトに入る（ENTER）と、**マイクの音がフィルターを通った状態でそのまま聴こえる**（＝返し。VOICEなら声だけ、NOISEならノイズだけ）。画面下の `RETURN` ボタンでON/OFF
+- 同時に**GPSで現在地を取得し、その場所の3D都市を表示**。現在地マーカーを表示し、`◎` ボタンで戻る
+- **VOICE**: フィルターが声と判定した区間の、ノイズ除去後の音だけを録る（白い世界／声が周囲を回る立体音響）
+- **NOISE**: フィルターが捨てた成分（入力 − ノイズ除去後）だけを録る（黒い世界／ノイズ量に応じてマップ全体にグリッチ）
+- 建物は「ベタ塗り＋エッジ線」。VOICEは白い面に黒い線、NOISEは黒い面に白とオレンジの線
+- 録音中は位置を追跡し、**歩いた経路をピンと同じ色の太い線**で表示・保存（建物の裏に隠れた部分も薄く透けて見える）
+- ピンは VOICE＝青い□、NOISE＝赤い□
+- 誰でも録音・タイトル・説明を付けて保存できる。始点のピンをタップ → 再生すると**その録音の経路線が現れ**、カメラが経路全体を映す（普段は線を出さずピンだけ）。**波形のシークバーをタップ／ドラッグで好きな位置から再生**でき、再生済みの区間が経路上で光る
+- **ポートフォリオサイト等に iframe で埋め込んでも操作可能**（[13章](#13-iframe-で埋め込む)）
+- X（旧Twitter）などでURLを共有すると、英語のタイトル・説明・画像のカードが表示される（[14章](#14-x-などのシェア表示ogp)）
+- 演出: 人流ヒートマップ、高架鉄道のパルス、上空の交通ストリーム、スキャンライン
+
+---
+
+## 目次
+
+1. [必要なもの](#1-必要なもの)
+2. [ローカル環境の準備](#2-ローカル環境の準備)
+3. [Firebase の設定](#3-firebase-の設定)
+4. [3D都市データの設定（Cesium ion / PLATEAU）](#4-3d都市データの設定)
+5. [環境変数 .env.local](#5-環境変数-envlocal)
+6. [ローカルで起動・スマホで確認](#6-ローカルで起動スマホで確認)
+7. [GitHub に登録](#7-github-に登録)
+8. [Vercel にデプロイ](#8-vercel-にデプロイ)
+9. [デプロイ後の仕上げ（CORS・トークン制限・OGP確認）](#9-デプロイ後の仕上げ)
+10. [運用](#10-運用)
+11. [トラブルシューティング](#11-トラブルシューティング)
+12. [仕組み・技術メモ](#12-仕組み技術メモ)
+13. [iframe で埋め込む](#13-iframe-で埋め込む)
+14. [X などのシェア表示（OGP）](#14-x-などのシェア表示ogp)
+
+---
+
+## 1. 必要なもの
+
+| 種類 | 用途 | 備考 |
+|---|---|---|
+| Node.js **24 以上** | ビルド・開発 | firebase v13 の要件 |
+| yarn 1.x | パッケージ管理 | `corepack enable` で使える |
+| Git / GitHub アカウント | ソース管理 | |
+| Vercel アカウント | ホスティング | GitHub 連携 |
+| Firebase（Google）アカウント | DB・音声ファイル保存 | Storage の作成には従量課金（Blaze）プランが必要な場合あり（下記参照） |
+| Cesium ion アカウント | 3D都市データ配信 | 無料アカウントあり。**商用利用時はプラン・利用規約を必ず確認** |
+| Google Cloud SDK（gsutil）または Cloud Shell | Storage の CORS 設定 | ブラウザの Cloud Shell なら追加インストール不要 |
+
+> 新しいサービス（Firebase / Cesium ion 等）をクライアント業務・社内業務で接続・契約する場合は、部門の管理責任者の承認を得てから進めてください。
+
+## 2. ローカル環境の準備
+
+```bash
+node -v                # v24.x 以上であること
+corepack enable        # yarn を有効化
+unzip voice-noise.zip && cd voice-noise
+yarn install
+cp .env.example .env.local
+```
+
+`yarn install` 後、`yarn dev` / `yarn build` の実行時に AIフィルター（AudioWorklet と rnnoise.wasm）が `public/worklets/` に自動生成されます（Git管理外）。
+
+## 3. Firebase の設定
+
+### 3-1. プロジェクトとWebアプリ
+1. https://console.firebase.google.com で「プロジェクトを追加」
+2. プロジェクトの概要 →「</>（ウェブ）」でアプリを登録（Hosting は不要）
+3. 表示された `firebaseConfig` の値を `.env.local` の `NEXT_PUBLIC_FIREBASE_*` に転記
+
+### 3-2. Authentication（匿名ログイン）
+1. 構築 → Authentication → 始める
+2. Sign-in method → **匿名** を有効化
+3. 設定 → 承認済みドメイン に、後で Vercel のドメイン（`xxx.vercel.app` や独自ドメイン）を追加
+
+ログイン画面はありません。投稿者を区別しセキュリティルールで守るために、裏で匿名ログインしています。
+
+### 3-3. Firestore
+1. 構築 → Firestore Database → データベースを作成
+2. ロケーション: `asia-northeast1`（東京）推奨／本番環境モードで作成
+
+### 3-4. Storage
+1. 構築 → Storage → 始める（ロケーションは Firestore と同じに）
+2. プランの変更を求められた場合は Blaze（従量課金）へ。予算アラートの設定を推奨
+
+### 3-5. セキュリティルールのデプロイ
+```bash
+npm i -g firebase-tools
+firebase login
+firebase use --add            # 作成したプロジェクトを選択（エイリアスは default）
+firebase deploy --only firestore:rules,storage
+```
+ルール（`firebase/` 配下）の内容:
+- 閲覧: 誰でも可（公開アーカイブ）
+- 作成: 匿名ログインした本人のみ。タイトル80字・説明500字・経路1500点・音声15MB未満などを検証
+- 編集・削除: 不可（管理者がコンソールから行う）
+
+### 3-6. Storage の CORS（再生に必須）
+再生音を Web Audio で解析・立体化するため、音声ファイルに CORS 許可が必要です。
+1. `firebase/cors.json` の `origin` に本番URLとローカルURLを書く
+2. Firebaseコンソール → Storage でバケット名（`gs://xxxx.firebasestorage.app` など）を確認
+3. 実行（Cloud Shell なら https://console.cloud.google.com で右上の「>_」から）
+   ```bash
+   gsutil cors set firebase/cors.json gs://<バケット名>
+   gsutil cors get gs://<バケット名>   # 確認
+   ```
+
+## 4. 3D都市データの設定
+
+GPSで取得した現在地を中心に、高さのある建物データを表示します。3つの方法から選べます（`NEXT_PUBLIC_CITY_SOURCE`）。
+
+### A. Cesium ion（推奨・既定）
+- **Japan 3D Buildings（アセットID 2602291）**: PLATEAUの建物を日本全国1つのタイルセットにまとめたもの。地域ごとのURLを探す必要がなく、全国どこでも現在地の建物がそのまま出ます
+- **Cesium OSM Buildings（アセットID 96188）**: 世界中の建物（OpenStreetMap）。現在地が日本の外ならこちらに自動で切り替わります
+
+手順:
+1. https://ion.cesium.com でアカウント作成
+2. **Asset Depot** で「Japan 3D Buildings」と「Cesium OSM Buildings」を検索 → **Add to my assets**
+3. **Access Tokens** → Create token
+   - Scopes: `assets:read`
+   - Resources: 上の2アセットのみに限定
+   - Allowed URLs: 本番ドメインと `http://localhost:3000`（デプロイ後に追加）
+4. トークンを `NEXT_PUBLIC_CESIUM_ION_TOKEN` に設定
+
+> トークンはブラウザに配信されます（Cesium ion の通常の使い方）。Allowed URLs とアセット限定で、他サイトでの流用を防いでください。
+> 帰属表示（「3D都市モデル（国土交通省 PLATEAU）を加工して作成」／「© OpenStreetMap contributors」）は画面に自動表示されます。
+
+### B. PLATEAU の tileset.json を直接指定
+`NEXT_PUBLIC_CITY_SOURCE=plateau` と `NEXT_PUBLIC_PLATEAU_TILESET_URL` を設定。1つのURLは基本的に1つの市区町村ぶんです。
+
+**URLの確認方法**
+1. **PLATEAU配信サービス（試験運用）**: https://github.com/Project-PLATEAU/plateau-streaming-tutorial の `3d-tiles` フォルダの説明に、都市ごとの `tileset.json` のURL一覧があります。試験運用のため提供期間は保証されません
+2. **PLATEAU データカタログAPI**: https://api.plateauview.mlit.go.jp/datacatalog/graphql をブラウザで開くと GraphQL Playground でデータセットを検索できます（APIドキュメント: https://docs.plateauview.mlit.go.jp/ ）
+3. **自前配信（本番におすすめ）**: G空間情報センター（https://www.geospatial.jp/ckan/dataset/plateau ）で都市を選び、**3D Tiles** 形式の建築物データをダウンロード → 解凍したフォルダを Firebase Storage / Cloud Storage 等に置き、その `tileset.json` のURLを指定（置き場所にも CORS 設定が必要）
+
+確認のコツ: URLをブラウザで開いて JSON（`"asset": {"version": ...}` で始まる）が表示されればOK。
+
+### C. 都市データなし
+`NEXT_PUBLIC_CITY_SOURCE=procedural` で合成の街を表示します。読み込みに失敗した場合も自動でこれに切り替わります（PCでは左下に `SYNTH GRID` と表示）。
+
+### 地面の高さ
+建物の底面の高さは、読み込んだ建物から**自動補正**されます（最初の約40秒）。地上のグリッドや録音経路が建物に埋もれる／浮く場合のみ `NEXT_PUBLIC_GROUND_HEIGHT` を調整してください。
+
+## 5. 環境変数 `.env.local`
+
+`.env.example` を参照。最低限必要なのは次の項目です。
+
+| 変数 | 必須 | 内容 |
+|---|---|---|
+| `NEXT_PUBLIC_FIREBASE_*`（6つ） | ○ | 3-1 で取得 |
+| `NEXT_PUBLIC_CITY_SOURCE` | | `cesium` / `plateau` / `procedural` |
+| `NEXT_PUBLIC_CESIUM_ION_TOKEN` | cesium時 | 4-A で作成 |
+| `NEXT_PUBLIC_PLATEAU_TILESET_URL` | plateau時 | 4-B |
+| `NEXT_PUBLIC_CENTER_LAT/LNG` | | GPSが使えないときの表示地点（既定: 渋谷） |
+| `NEXT_PUBLIC_SITE_URL` | 独自ドメイン時 | OGP画像の絶対URL用。`https://example.com` 形式 |
+| `NEXT_PUBLIC_SIMULATE_GPS` | | `true` でGPSなしPCでも歩行をシミュレート（開発用） |
+| `NEXT_PUBLIC_X_HANDLE` | | Xカードに出すアカウント（例 `@your_handle`） |
+| `EMBED_ALLOWED_ORIGINS` | 推奨 | iframe 埋め込みを許可するサイト（13章） |
+
+`.env.local` は Git に入れないでください（`.gitignore` 済み）。
+
+## 6. ローカルで起動・スマホで確認
+
+```bash
+yarn dev            # http://localhost:3000
+```
+- Firebaseなしで見た目だけ確認: `http://localhost:3000/?demo=1`（ダミー録音14件。保存されません）
+- マイク・GPSは **HTTPS か localhost** でしか動きません。スマホ実機で試すには:
+  - **おすすめ**: Vercel にデプロイし、プレビューURLをスマホで開く
+  - 同じWi-Fiで試す: `yarn dev --experimental-https` → スマホで `https://<PCのIPアドレス>:3000`（証明書の警告が出るので許可）
+- **イヤホン/ヘッドホンを使ってください。** 返し（RETURN）はスピーカーだとハウリングします。大きなハウリングを検知すると自動で RETURN を OFF にします
+
+## 7. GitHub に登録
+
+```bash
+git init
+git add .
+git commit -m "Initial commit"
+git branch -M main
+git remote add origin https://github.com/<you>/voice-noise.git
+git push -u origin main
+```
+`.env.local`・`node_modules`・`public/worklets` は除外済みです。
+
+## 8. Vercel にデプロイ
+
+1. https://vercel.com/new → GitHub リポジトリを Import
+2. Framework Preset: **Next.js**（自動）。Build Command / Install Command は既定のまま（`yarn build` / `yarn install`）
+3. **Environment Variables** に `.env.local` と同じ項目を登録（Production / Preview 両方）
+4. Settings → General → **Node.js Version を 24.x**
+5. Deploy
+
+以後は `main` への push で本番、ブランチ/PRごとにプレビューURLが自動で作られます。
+
+## 9. デプロイ後の仕上げ
+
+- [ ] `firebase/cors.json` の origin に本番URLを入れて `gsutil cors set` を再実行（3-6）
+- [ ] Firebase Authentication の承認済みドメインに本番ドメインを追加（3-2）
+- [ ] Cesium ion トークンの Allowed URLs に本番ドメインを追加（4-A）
+- [ ] 独自ドメインを使う場合は `NEXT_PUBLIC_SITE_URL` を設定して再デプロイ
+- [ ] OGP確認: 本番URLをSNSのカード検証ツールや Slack 等に貼って画像が出るか確認。画像は `src/app/opengraph-image.jpg`（1200×630）。差し替えはこのファイルを上書きするだけ
+- [ ] スマホ（iOS Safari / Android Chrome）で、ENTER → 返しが聴こえる → 現在地が出る → 録音 → 保存 → ピンから再生、まで確認
+- [ ] `EMBED_ALLOWED_ORIGINS` にポートフォリオのURLを設定 → 再デプロイ → ポートフォリオ側で埋め込み確認（13章）
+- [ ] Xの投稿画面にURLを貼ってカード表示を確認（14章）
+
+## 10. 運用
+
+- **公開とプライバシー**: 録音は位置情報付きで誰でも聴けます。通行人の会話など個人が特定できる音声が入りうるため、公開前に投稿ガイドラインと削除の運用を決めてください
+- **削除方法**: Firestore の `recordings/{id}` ドキュメントと、Storage の該当音声（ドキュメントの `audioPath`）をコンソールから削除
+- **荒らし対策**: Firebase App Check（reCAPTCHA Enterprise）の導入を推奨
+- **費用**: Storage 容量・転送量、Cesium ion のストリーミング量に注意。Firebase は予算アラートを設定
+- **デザインの商用利用**: クライアント業務で使う場合は、考査・オリジナリティチェック等の既存レビューを通してください
+
+## 11. トラブルシューティング
+
+| 症状 | 原因・対処 |
+|---|---|
+| 再生ボタンで `PLAYBACK FAILED` | Storage の CORS 未設定（3-6） |
+| 保存で `SAVE FAILED: permission-denied` | 匿名ログインが無効／ルール未デプロイ（3-2, 3-5） |
+| 都市が合成の街（SYNTH GRID）になる | トークン・アセット未追加・Allowed URLs 不一致／PLATEAU URL の誤り。ブラウザのコンソールに `[city]` ログ |
+| 現在地が出ない（`GPS BLOCKED`） | ブラウザ/OSの位置情報許可。iOS: 設定 → プライバシー → 位置情報サービス → Safari |
+| 返しが聴こえない | RETURN が OFF／iOS のサイレントモード／マイク許可。ハウリング検知で自動 OFF になった場合は再度 ON |
+| 建物が浮く・沈む | 自動補正が効くまで待つ／`NEXT_PUBLIC_GROUND_HEIGHT` を調整 |
+| ローカルで `yarn` が engine エラー | Node 24 未満。`nvm install 24` 等で更新 |
+| 社内ネットワークでビルドや地図が失敗 | セキュリティプロキシ（Netskope等）で外部接続が遮断されている可能性。情報システム部門に確認 |
+
+## 12. 仕組み・技術メモ
+
+### 構成
+| 領域 | 採用 |
+|---|---|
+| フレームワーク | Next.js 16 (App Router) / React 19 / TypeScript / yarn |
+| 3D | three.js + 3d-tiles-renderer（Cesium ion / PLATEAU の 3D Tiles） |
+| AIフィルター | RNNoise（`@jitsi/rnnoise-wasm`）を AudioWorklet で実行 |
+| DB / ストレージ | Firebase Firestore / Cloud Storage / Anonymous Auth |
+| フォント | Major Mono Display（ロゴ）+ JetBrains Mono（UI）。SIL OFL、`src/app/fonts` に同梱 |
+| OGP | `src/app/opengraph-image.jpg` / `twitter-image.jpg`（Next.js のファイル規約で自動付与） |
+
+### ノイズキャンセリングフィルターの選定
+「除去後の音」に加えて**フレームごとの“声かどうか”の判定値**が必要なため、それを出せるものを基準に選定。
+
+| 候補 | 精度 | 重さ | 声判定 | 判断 |
+|---|---|---|---|---|
+| **RNNoise**（WASM） | 中〜良 | 軽い（約120KB） | あり（10msごと） | **採用**。除去と判定を1つのモデルで行う |
+| DeepFilterNet3（WASM） | 高 | 重い（数MB） | なし | 音質重視のアップグレード候補 |
+| Silero VAD（ONNX） | 判定精度 高 | 中 | 専用 | DeepFilterNet と組み合わせる判定役 |
+| Krisp Web SDK | 最高クラス | 中 | あり | 商用ライセンス契約が必要 |
+| ブラウザ標準 noiseSuppression | 低〜中 | 0 | 取得不可 | 判定値も除去成分も取れず不適 |
+
+フィルターは `worklets/rnnoise-processor.ts` の1ファイルにまとめてあり、差し替え可能です。
+
+### 音声の流れ（`src/audio/live.ts`）
+```
+mic（48kHz・ブラウザ標準のNS/AGC/ECは無効）
+ └─ RNNoise（10msごと）
+      VOICE: 除去後 × 声ゲート（判定 ≥0.6、250ms保持）
+      NOISE: (入力 − 除去後) × (1 − 0.9×声ゲート)
+        ├─ 返し: VOICE=4方向に回るHRTF+残響 / NOISE=そのまま → RETURN(ON/OFF) → イヤホン
+        ├─ 録音: MediaRecorder（Opus 64kbps）→ Firebase Storage
+        └─ 画面: VOICE=波紋 / NOISE=グリッチ の強さ
+```
+アーカイブ再生中は返しを自動で下げます。
+
+### 位置と地図（`src/lib/location.ts`, `src/three/CityScene.ts`）
+- ENTER 時に GPS を取得 → その地点を3D空間の原点にして都市を読み込み直す
+- 3km 以上移動した場合や、遠くの録音を一覧から選んだ場合も、原点を移して都市を読み込み直す
+- 原点から20km以上離れた録音は地図に描かず、一覧から選ぶと移動します
+
+### 演出用データ
+人流・鉄道・交通は**合成データ**です。実データにする場合は `src/three/heatmap.ts` / `traffic.ts` を人流オープンデータや公共交通オープンデータ（GTFS 等）に置き換えてください。
+
+### ディレクトリ
+```
+worklets/rnnoise-processor.ts   AIフィルター（AudioWorklet）
+scripts/build-worklet.mjs       worklet をビルドし wasm を public/ へコピー
+src/audio/live.ts               常時マイク・返し・録音・ハウリング検知
+src/audio/player.ts, spatial.ts 再生（全体をデコードして自由にシーク）／VOICE立体音響
+src/lib/location.ts             GPS（常時）
+src/lib/tracker.ts              録音中の経路記録
+src/lib/recordings.ts           Firestore / Storage 読み書き
+src/three/CityScene.ts          シーン全体（原点移動・現在地・ピック・追従）
+src/three/city.ts               3D Tiles（Cesium ion / PLATEAU）・合成都市・建物（ベタ塗り＋エッジ線）
+src/three/recordings.ts         録音の経路線・ピン・再生済み区間
+src/three/heatmap.ts, traffic.ts, post.ts
+src/components/Waveform.tsx     波形シークバー
+src/components/App.tsx          UI（スマホ優先）
+src/app/opengraph-image.jpg     OGP画像
+firebase/                       ルール・CORS
+```
+
+### 既知の制約
+- iOS Safari は画面ロック・バックグラウンドで録音と返しが止まります（録音中は画面消灯を抑止）
+- 録音上限 10分（`src/lib/config.ts` の `MAX_RECORD_SEC`）
+- Bluetoothイヤホンは返しに遅延が出ます
+- DRACO / KTX2 のデコーダーは gstatic / jsDelivr の CDN から読み込みます
+- 建物のエッジ線はタイル読み込み時に計算します。古いスマホで重い場合は `src/three/city.ts` の `EdgesGeometry(mesh.geometry, 30)` の角度を大きく（例: 45）すると線が減って軽くなります
+- 再生はファイル全体をダウンロードしてから始まります（最大10分・約5MB）。Safari で WebM を再生できない場合は自動で通常再生に切り替わります（その場合シークの精度が下がることがあります）
+
+## 13. iframe で埋め込む
+
+ポートフォリオサイトに次のタグを貼るだけで、埋め込んだ状態でも録音・返し・現在地・再生まで操作できます。
+
+```html
+<iframe
+  src="https://<your-app>.vercel.app/"
+  title="VOICE | NOISE"
+  style="width:100%; height:80vh; min-height:640px; border:0;"
+  allow="microphone; geolocation; autoplay; fullscreen; screen-wake-lock"
+  allowfullscreen
+></iframe>
+```
+
+- **`allow="microphone; geolocation; ..."` は必須**です。これがないとブラウザが iframe 内のマイク・位置情報を拒否します
+- アプリ側は `next.config.ts` で、埋め込みを許可するヘッダー（`Content-Security-Policy: frame-ancestors` と `Permissions-Policy`）を送っています
+  - Vercel の環境変数 `EMBED_ALLOWED_ORIGINS` にポートフォリオのURL（例 `https://your-portfolio.com https://www.your-portfolio.com`）を入れると、**そのサイトからだけ**埋め込めるように制限されます（推奨）。未設定ならどのサイトからでも埋め込めます
+  - この変数はビルド時に読まれるため、変更後は再デプロイが必要です
+- ポートフォリオ側も HTTPS である必要があります（マイク・位置情報の条件）
+- 埋め込み表示中は右上に **↗（全画面で開く）** ボタンが出ます。ブラウザや設定によって iframe 内のマイク・位置情報が使えない場合は、ここから別タブで開いて体験してもらえます（マイクが拒否された場合も案内を表示）
+- iframe 内ではブラウザが保存領域を制限することがあるため、Firebase の匿名ログインは保存できない場合にメモリ上で動くよう設定済みです（その場合、再読み込みで別ユーザー扱いになるだけで、投稿は問題なくできます）
+- 縦長のスマホ表示を前提にしたUIですが、横長の枠でもPCレイアウトに切り替わります。枠の高さは 640px 以上を推奨
+
+## 14. X などのシェア表示（OGP）
+
+URLを共有したときのカードは英語で、次の内容が出ます（`src/lib/copy.ts` で編集）。
+
+- タイトル: `VOICE | NOISE`
+- 説明: *We walk the city with our ears sealed while AI noise cancelling labels the world as “noise”. VOICE | NOISE hacks that filter to record and share the sounds we no longer hear.*
+- 画像: `src/app/opengraph-image.jpg` / `src/app/twitter-image.jpg`（1200×630、大きい画像カード `summary_large_image`）
+
+作品ステートメント（英訳の全文）は、入口画面の「ABOUT THE WORK」に入っています。
+
+確認と注意:
+- Xは画像を**絶対URL**で取得します。Vercel 本番ドメインなら自動で正しく出ますが、**独自ドメインを使う場合は `NEXT_PUBLIC_SITE_URL` を必ず設定**して再デプロイ
+- 確認方法: Xの投稿作成画面にURLを貼る（投稿しなくてもカードのプレビューが出ます）。Facebook の Sharing Debugger、LinkedIn の Post Inspector でも確認可能
+- Xはカードを一定期間キャッシュします。画像や文言を変えても古い表示が残る場合は、URLに `?v=2` などを付けて確認
+- プレビュー環境（Vercel の Preview URL）は Vercel の保護設定によってはクローラーが読めず、カードが出ないことがあります。本番URLで確認してください

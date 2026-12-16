@@ -1,0 +1,14 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /recordings/{uid}/{file} {
+      allow read: if true;
+      // 本人のフォルダに、15MB未満の音声のみ。上書き不可
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size < 15 * 1024 * 1024
+        && request.resource.contentType.matches('audio/.*');
+      allow update, delete: if false;
+    }
+  }
+}
