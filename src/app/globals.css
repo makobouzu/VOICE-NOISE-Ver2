@@ -15,7 +15,7 @@
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --pad: 14px;
-  --dock-h: 168px;
+  --dock-h: 198px;
 }
 body[data-mode="noise"] {
   --bg: #040405;
@@ -117,6 +117,13 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
 .meter .fill { height: 100%; background: var(--fg); transform-origin: left; transition: transform 60ms linear; }
 .meter.hot .fill { background: var(--accent); }
 
+.micSelect { display: flex; align-items: center; gap: 8px; font-size: 9px; letter-spacing: 0.18em; color: var(--muted); }
+.micSelect select {
+  flex: 1; min-width: 0; font: inherit; font-size: 10px; letter-spacing: 0.04em; color: var(--fg);
+  background: transparent; border: 1px solid var(--line); padding: 4px 6px; border-radius: 0;
+  text-overflow: ellipsis; -webkit-appearance: none; appearance: none;
+}
+.micSelect select option { color: #000; }
 .dockRow { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; }
 .returnBtn {
   justify-self: start; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 6px 12px 6px 10px;

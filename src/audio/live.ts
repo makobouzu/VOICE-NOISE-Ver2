@@ -16,6 +16,69 @@ export interface CaptureResult {
   duration: number;
 }
 
+export interface MicInfo {
+  id: string;
+  label: string;
+}
+
+/** microphones that live on ANOTHER device (Mac ↔ iPhone/iPad Continuity) */
+const REMOTE_MIC = /iphone|ipad|continuity|連係/i;
+const LOCAL_MIC = /built-?in|internal|内蔵|macbook|imac|default|既定/i;
+const MIC_KEY = "vn-mic";
+
+const audioConstraints = (deviceId?: string): MediaStreamConstraints => ({
+  audio: {
+    ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+    channelCount: 1,
+    // turn off the browser's own processing: the AI filter alone decides voice / noise
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  },
+});
+
+export async function listMics(): Promise<MicInfo[]> {
+  const all = await navigator.mediaDevices.enumerateDevices();
+  return all
+    .filter((d) => d.kind === "audioinput" && d.deviceId && d.deviceId !== "communications")
+    .map((d, i) => ({ id: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
+}
+
+/**
+ * Open the microphone of THIS device.
+ * 1. a mic the user picked before (remembered per browser)
+ * 2. otherwise the system default — unless it is a Continuity mic (iPhone/iPad near a Mac),
+ *    in which case switch to the built-in / another local mic.
+ */
+async function openLocalMic(preferredId?: string): Promise<MediaStream> {
+  let saved = preferredId;
+  if (!saved) {
+    try {
+      saved = localStorage.getItem(MIC_KEY) ?? undefined;
+    } catch {
+      /* storage blocked (e.g. iframe) */
+    }
+  }
+  if (saved) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(audioConstraints(saved));
+    } catch {
+      /* device gone → fall through to default */
+    }
+  }
+  let stream = await navigator.mediaDevices.getUserMedia(audioConstraints());
+  const label = stream.getAudioTracks()[0]?.label ?? "";
+  if (REMOTE_MIC.test(label)) {
+    const mics = (await listMics()).filter((m) => !REMOTE_MIC.test(m.label) && m.id !== "default");
+    const pick = mics.find((m) => LOCAL_MIC.test(m.label)) ?? mics[0];
+    if (pick) {
+      stream.getTracks().forEach((t) => t.stop());
+      stream = await navigator.mediaDevices.getUserMedia(audioConstraints(pick.id));
+    }
+  }
+  return stream;
+}
+
 function pickMime(): string {
   const cands = ["audio/webm;codecs=opus", "audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"];
   for (const m of cands) if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) return m;
@@ -62,15 +125,7 @@ export class LiveInput {
   async start(monitor: boolean) {
     const ctx = audioCtx();
     const { wasm } = await loadRnnoise();
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        // turn off the browser's own processing: the AI filter alone decides voice / noise
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-      },
-    });
+    this.stream = await openLocalMic();
     this.source = ctx.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(ctx, "rnnoise-processor", {
       numberOfInputs: 1,
@@ -136,6 +191,33 @@ export class LiveInput {
       this.spatial.output.connect(this.monitorGain);
     } else {
       this.node.connect(this.monitorGain);
+    }
+  }
+
+  /** id of the microphone in use */
+  get deviceId(): string {
+    return this.stream?.getAudioTracks()[0]?.getSettings().deviceId ?? "";
+  }
+
+  /** switch to another microphone without interrupting recording */
+  async setDevice(id: string) {
+    if (!this.node) return;
+    const ctx = audioCtx();
+    const next = await navigator.mediaDevices.getUserMedia(audioConstraints(id));
+    const src = ctx.createMediaStreamSource(next);
+    src.connect(this.node);
+    try {
+      this.source?.disconnect();
+    } catch {
+      /* noop */
+    }
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = next;
+    this.source = src;
+    try {
+      localStorage.setItem(MIC_KEY, id);
+    } catch {
+      /* storage blocked */
     }
   }
 

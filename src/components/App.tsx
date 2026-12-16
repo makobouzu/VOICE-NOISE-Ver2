@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { audioCtx } from "@/audio/context";
-import { LiveInput, type CaptureResult, type LiveStats } from "@/audio/live";
+import { listMics, LiveInput, type CaptureResult, type LiveStats, type MicInfo } from "@/audio/live";
 import { Player } from "@/audio/player";
 import { LEVEL_HZ, MAX_RECORD_SEC, type Mode } from "@/lib/config";
 import { LEAD, STATEMENT } from "@/lib/copy";
@@ -54,6 +54,8 @@ export default function App() {
   const [sheet, setSheet] = useState<Sheet>("none");
 
   const [micReady, setMicReady] = useState(false);
+  const [mics, setMics] = useState<MicInfo[]>([]);
+  const [micId, setMicId] = useState("");
   const [monitor, setMonitor] = useState(true);
   const [stats, setStats] = useState<LiveStats>({ vad: 0, voice: false, inRms: 0, outRms: 0 });
   const [recState, setRecState] = useState<RecState>("idle");
@@ -143,6 +145,8 @@ export default function App() {
       await live.start(monitor);
       liveRef.current = live;
       setMicReady(true);
+      setMicId(live.deviceId);
+      listMics().then(setMics).catch(() => {});
       return true;
     } catch (e) {
       live.stop();
@@ -158,6 +162,26 @@ export default function App() {
   }, [monitor, flash, embedded]);
 
   useEffect(() => liveRef.current?.setMonitor(monitor), [monitor]);
+
+  // keep the microphone list fresh (e.g. headset plugged in / iPhone came near)
+  useEffect(() => {
+    if (!micReady) return;
+    const onChange = () => listMics().then(setMics).catch(() => {});
+    navigator.mediaDevices.addEventListener("devicechange", onChange);
+    return () => navigator.mediaDevices.removeEventListener("devicechange", onChange);
+  }, [micReady]);
+
+  const changeMic = useCallback(
+    async (id: string) => {
+      try {
+        await liveRef.current?.setDevice(id);
+        setMicId(id);
+      } catch (e) {
+        flash(`MIC SWITCH FAILED: ${(e as Error).message}`);
+      }
+    },
+    [flash],
+  );
 
   useEffect(() => {
     return () => {
@@ -670,6 +694,18 @@ export default function App() {
             hot
           />
         </div>
+        {mics.length > 1 && (
+          <label className="micSelect">
+            <span>MIC</span>
+            <select value={micId} onChange={(e) => void changeMic(e.target.value)} aria-label="Microphone">
+              {mics.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="dockRow">
           <button
             className={`returnBtn ${monitor ? "on" : ""}`}
