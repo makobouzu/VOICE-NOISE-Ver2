@@ -3,7 +3,13 @@ import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { TilesRenderer } from "3d-tiles-renderer";
-import { CesiumIonAuthPlugin, GLTFExtensionsPlugin, ReorientationPlugin } from "3d-tiles-renderer/plugins";
+import {
+  CesiumIonAuthPlugin,
+  GLTFExtensionsPlugin,
+  ImplicitTilingPlugin,
+  ReorientationPlugin,
+  UnloadTilesPlugin,
+} from "3d-tiles-renderer/plugins";
 import {
   CESIUM_ASSET_JAPAN,
   CESIUM_ASSET_WORLD,
@@ -119,6 +125,9 @@ export function createTilesCity(
     .setTranscoderPath(`https://cdn.jsdelivr.net/npm/three@0.${THREE.REVISION}.0/examples/jsm/libs/basis/`)
     .detectSupport(renderer);
   tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, ktxLoader: ktx2, meshoptDecoder: MeshoptDecoder }));
+  // Japan 3D Buildings is a 3D Tiles 1.1 set with implicit tiling (subtrees) — required to load it
+  tiles.registerPlugin(new ImplicitTilingPlugin());
+  tiles.registerPlugin(new UnloadTilesPlugin());
 
   const lat = THREE.MathUtils.degToRad(origin.lat);
   const lon = THREE.MathUtils.degToRad(origin.lng);
@@ -130,7 +139,11 @@ export function createTilesCity(
   tiles.setCamera(camera);
   tiles.setResolutionFromRenderer(camera, renderer);
 
+  let models = 0;
+  let tileErrors = 0;
+  tiles.addEventListener("load-root-tileset", () => console.info("[city] root tileset loaded"));
   tiles.addEventListener("load-model", ({ scene }) => {
+    if (++models === 1) console.info("[city] first building tile loaded");
     scene.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -144,9 +157,13 @@ export function createTilesCity(
       mesh.material = material;
     });
   });
-  tiles.addEventListener("load-error", ({ tile, error }) => {
+  tiles.addEventListener("load-error", ({ tile, error, url }) => {
     if (!tile) onFail(error); // root tileset failed
+    else if (++tileErrors <= 3) console.warn("[city] tile failed", String(url), error);
   });
+  window.setTimeout(() => {
+    if (models === 0) console.warn("[city] no building tiles after 15s — check the network tab for 401/403 on assets.ion.cesium.com");
+  }, 15000);
 
   // --- ground calibration (runs ~1Hz for the first 40s) ---
   const box = new THREE.Box3();
@@ -202,7 +219,7 @@ export function createTilesCity(
 }
 
 /** Fallback / offline city: instanced blocks on a jittered street grid. */
-export function createProceduralCity(material: THREE.Material): CityHandle {
+export function createProceduralCity(material: THREE.Material, reason = ""): CityHandle {
   const rand = mulberry32(20261216);
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
   const R = 1600;
@@ -242,7 +259,7 @@ export function createProceduralCity(material: THREE.Material): CityHandle {
   return {
     object: mesh,
     kind: "procedural",
-    label: "SYNTH GRID",
+    label: reason ? `SYNTH GRID · ${reason}` : "SYNTH GRID",
     attribution: "",
     update() {},
     dispose() {

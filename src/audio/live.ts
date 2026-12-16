@@ -22,9 +22,20 @@ export interface MicInfo {
 }
 
 /** microphones that live on ANOTHER device (Mac ↔ iPhone/iPad Continuity) */
-const REMOTE_MIC = /iphone|ipad|continuity|連係/i;
-const LOCAL_MIC = /built-?in|internal|内蔵|macbook|imac|default|既定/i;
-const MIC_KEY = "vn-mic";
+/**
+ * Microphones that live on ANOTHER device. On a Mac, Continuity makes a nearby iPhone/iPad
+ * show up as an input; its label is often just the phone's name ("Makoto's 15 Pro"),
+ * so we cannot rely on the word "iPhone" alone.
+ */
+const REMOTE_MIC = /iphone|ipad|continuity|連係|’s |'s |の\s*(iphone|ipad)/i;
+/** the device's own microphone */
+const BUILTIN_MIC = /built-?in|internal|内蔵|macbook|imac|mac mini|mac studio|内部マイク/i;
+/** headsets / external mics are connected to THIS device even if their name has "’s" in it */
+const ATTACHED_MIC = /airpods|beats|headset|headphone|earphone|usb|bluetooth|external|外部|ヘッドセット|イヤホン/i;
+const isRemote = (label: string) => REMOTE_MIC.test(label) && !BUILTIN_MIC.test(label) && !ATTACHED_MIC.test(label);
+const MIC_KEY = "vn-mic-v2"; // v2: older saves could hold the pseudo "default" id
+const isPseudo = (id: string) => id === "default" || id === "communications" || id === "";
+const isDesktop = () => !/iphone|ipad|android|mobile/i.test(navigator.userAgent) && !("ontouchend" in document && /mac/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 const audioConstraints = (deviceId?: string): MediaStreamConstraints => ({
   audio: {
@@ -37,44 +48,43 @@ const audioConstraints = (deviceId?: string): MediaStreamConstraints => ({
   },
 });
 
+/** real microphones of this device: no "default"/"communications" aliases, no Continuity mics */
 export async function listMics(): Promise<MicInfo[]> {
   const all = await navigator.mediaDevices.enumerateDevices();
-  return all
-    .filter((d) => d.kind === "audioinput" && d.deviceId && d.deviceId !== "communications")
-    .map((d, i) => ({ id: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
+  const real = all.filter((d) => d.kind === "audioinput" && !isPseudo(d.deviceId));
+  const local = real.filter((d) => !isRemote(d.label));
+  return (local.length ? local : real).map((d, i) => ({ id: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
+}
+
+function savedMic(): string | undefined {
+  try {
+    const v = localStorage.getItem(MIC_KEY);
+    return v && !isPseudo(v) ? v : undefined;
+  } catch {
+    return undefined; // storage blocked (e.g. iframe)
+  }
 }
 
 /**
- * Open the microphone of THIS device.
- * 1. a mic the user picked before (remembered per browser)
- * 2. otherwise the system default — unless it is a Continuity mic (iPhone/iPad near a Mac),
- *    in which case switch to the built-in / another local mic.
+ * Open the microphone of THIS device, never the system "default" alias:
+ * 1. the mic the user explicitly picked in the MIC menu (remembered per browser)
+ * 2. on desktop: the built-in microphone
+ * 3. otherwise the first real local microphone
  */
-async function openLocalMic(preferredId?: string): Promise<MediaStream> {
-  let saved = preferredId;
-  if (!saved) {
-    try {
-      saved = localStorage.getItem(MIC_KEY) ?? undefined;
-    } catch {
-      /* storage blocked (e.g. iframe) */
-    }
-  }
-  if (saved) {
-    try {
-      return await navigator.mediaDevices.getUserMedia(audioConstraints(saved));
-    } catch {
-      /* device gone → fall through to default */
-    }
-  }
+async function openLocalMic(): Promise<MediaStream> {
+  // permission first (labels/ids are hidden until granted)
   let stream = await navigator.mediaDevices.getUserMedia(audioConstraints());
-  const label = stream.getAudioTracks()[0]?.label ?? "";
-  if (REMOTE_MIC.test(label)) {
-    const mics = (await listMics()).filter((m) => !REMOTE_MIC.test(m.label) && m.id !== "default");
-    const pick = mics.find((m) => LOCAL_MIC.test(m.label)) ?? mics[0];
-    if (pick) {
-      stream.getTracks().forEach((t) => t.stop());
-      stream = await navigator.mediaDevices.getUserMedia(audioConstraints(pick.id));
-    }
+  const current = stream.getAudioTracks()[0]?.getSettings().deviceId ?? "";
+  const mics = await listMics();
+  const saved = savedMic();
+  const pick =
+    (saved && mics.find((m) => m.id === saved)) ||
+    (isDesktop() ? mics.find((m) => BUILTIN_MIC.test(m.label)) : undefined) ||
+    mics.find((m) => m.id === current) ||
+    mics[0];
+  if (pick && pick.id !== current) {
+    stream.getTracks().forEach((t) => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia(audioConstraints(pick.id));
   }
   return stream;
 }

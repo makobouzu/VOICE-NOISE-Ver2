@@ -15,7 +15,6 @@ import {
   type CityHandle,
 } from "./city";
 import { GroundMap } from "./groundmap";
-import { Heatmap } from "./heatmap";
 import { SignalShader } from "./post";
 import { buildRecVisual, disposeVisual, lineMaterials, type RecVisual } from "./recordings";
 import { COLORS, U } from "./theme";
@@ -47,13 +46,12 @@ export class CityScene {
 
   private buildingMat = createBuildingMaterial();
   private city: CityHandle | null = null;
-  private heatmap = new Heatmap(2600, window.innerWidth < 760 ? 28 : 20);
   private recGroup = new THREE.Group();
   private visuals = new Map<string, RecVisual>();
   private live: RecVisual | null = null;
   private playhead: THREE.Mesh;
   private you: THREE.Group;
-  private groundMap = new GroundMap();
+  private groundMap: GroundMap;
   private lastList: Recording[] = [];
 
   private modeTarget = 0;
@@ -102,8 +100,8 @@ export class CityScene {
     this.scene.background = COLORS.voiceBg.clone();
 
     this.scene.add(createGround());
+    this.groundMap = new GroundMap(this.buildingMat);
     this.scene.add(this.groundMap.object);
-    this.scene.add(this.heatmap.object);
     this.scene.add(this.recGroup);
 
     this.playhead = new THREE.Mesh(
@@ -143,13 +141,14 @@ export class CityScene {
       this.city.dispose();
       this.city = null;
     }
-    const fallback = () => {
+    const fallback = (reason: string) => {
       if (this.city?.kind === "procedural") return;
       if (this.city) {
         this.scene.remove(this.city.object);
         this.city.dispose();
       }
-      this.city = createProceduralCity(this.buildingMat);
+      console.warn(`[city] using synthetic city: ${reason}`);
+      this.city = createProceduralCity(this.buildingMat, reason);
       this.scene.add(this.city.object);
     };
     const loadTiles = (worldAsset: boolean): CityHandle | null =>
@@ -166,11 +165,11 @@ export class CityScene {
             this.city.dispose();
             this.city = loadTiles(true);
             if (this.city) this.scene.add(this.city.object);
-            else fallback();
+            else fallback("NO CITY SOURCE");
             return;
           }
-          console.warn("[city] tileset failed, using procedural city", err);
-          fallback();
+          console.warn("[city] tileset failed", err);
+          fallback(String(err).includes("401") ? "CESIUM 401 — CHECK TOKEN SETTINGS" : "CITY DATA FAILED TO LOAD");
         },
         { worldAsset },
       );
@@ -180,8 +179,16 @@ export class CityScene {
       console.warn(e);
       this.city = null;
     }
-    if (this.city) this.scene.add(this.city.object);
-    else fallback();
+    if (this.city) {
+      this.scene.add(this.city.object);
+      console.info(`[city] loading ${this.city.label}`);
+    } else {
+      fallback(
+        CITY_SOURCE === "procedural"
+          ? "CITY_SOURCE=procedural"
+          : "NO CESIUM TOKEN (.env.local: NEXT_PUBLIC_CESIUM_ION_TOKEN)",
+      );
+    }
   }
 
   /* --------------------------------------------------------- public API */
@@ -257,7 +264,6 @@ export class CityScene {
       this.visuals.set(r.id, v);
       this.recGroup.add(v.group);
     }
-    this.heatmap.setRecordingSpots(near.slice(0, 8).map((r) => toLocal(r.path[0].lat, r.path[0].lng)));
     this.applyVisibility();
   }
 
@@ -489,7 +495,6 @@ export class CityScene {
 
     this.controls.update();
     this.groundMap.update(this.controls.target);
-    this.heatmap.update(dt);
     this.city?.update(this.camera);
     this.composer.render();
   };
