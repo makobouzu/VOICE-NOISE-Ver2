@@ -192,14 +192,15 @@ export function createTilesCity(
   // Measured in ABSOLUTE terms so it can never run away: every building base is converted to its
   // height in the tileset frame (independent of the current offset), using matrices computed here
   // instead of the renderer's matrixWorld (which can lag a frame or be frozen for tiles that are not
-  // drawn). An estimate far from the previous one is rejected (bad sample: bridges, basements).
+  // drawn). A level far from the last one (>150 m) is applied only when two samples agree.
   const box = new THREE.Box3();
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
   const m = new THREE.Matrix4();
   const toWorld = new THREE.Matrix4();
   let baseHeight = height; // estimate at this frame origin (GPS altitude or last level) — anchor for sanity limits
-  const MAX_DEV = 150; // m: street level can't be further than this from the first estimate
+  const MAX_DEV = 4000; // m: hard limit (Japan's highest ground is under 3,800 m)
+  const SURE_DEV = 150; // m: a level further than this from the last one must be confirmed by a second sample
   let lastCal = 0;
   let calibrated = false; // GPS altitude (≈ sea level, not ellipsoid) is only used before the first fix
   let pending = 0; // a correction is applied only when two consecutive samples agree
@@ -251,7 +252,8 @@ export function createTilesCity(
     if (!Number.isFinite(target) || Math.abs(target - baseHeight) > MAX_DEV) return; // implausible sample
     // big error (first fix, after a jump) → apply now; small drift (finer tiles arrived, sloped area)
     // → apply when it is confirmed by the next sample, so the city doesn't twitch while panning
-    const big = Math.abs(ground) > 4 || !calibrated;
+    const far = Math.abs(target - baseHeight) > SURE_DEV; // e.g. city → mountains: plausible, but check twice
+    const big = (Math.abs(ground) > 4 || !calibrated) && !far;
     if (Math.abs(ground) > 0.8 && (big || Math.abs(pending - target) < 1.5)) {
       height = target;
       reorient.transformLatLonHeightToOrigin(lat, lon, height);
