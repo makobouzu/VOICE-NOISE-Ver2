@@ -16,17 +16,16 @@ import {
 import { GLSL_FOG, GLSL_HASH, U } from "./theme";
 
 /**
- * Buildings = solid fill + edge lines ("wireframe with fill").
- *  VOICE: white paper volumes, ink-black edges
- *  NOISE: black volumes, white edges with scattered orange accents, audio-reactive flicker
- * The fill is pushed back with polygonOffset so edges draw cleanly on top.
+ * Buildings = solid, softly lit volumes (no wireframe).
+ *  VOICE: white plaster volumes with soft shade and a light ground occlusion
+ *  NOISE: near-black volumes, cool height gradient, warm street glow,
+ *         facade cells that flicker orange with the live noise level
+ * Normals come from screen-space derivatives (3D Tiles often ship without normals).
+ * Colours are linear (the output pass converts to sRGB).
  */
 export function createBuildingMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: U,
-    polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 1,
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
       void main(){
@@ -39,55 +38,46 @@ export function createBuildingMaterial() {
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uTime; uniform float uMode;
-      varying vec3 vWorld;
-      ${GLSL_FOG}
-      void main(){
-        vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
-        float roof = step(0.75, abs(n.y));
-        float side = 0.5 + 0.5 * dot(normalize(n.xz + 1e-4), normalize(vec2(0.6, 0.8)));
-        vec3 vCol = mix(mix(vec3(0.9), vec3(0.97), side), vec3(1.0), roof);
-        // values are linear (output pass converts to sRGB), so keep them very low for near-black
-        vec3 nCol = mix(mix(vec3(0.002, 0.002, 0.003), vec3(0.006, 0.006, 0.008), side), vec3(0.01, 0.01, 0.013), roof);
-        vec3 col = mix(vCol, nCol, uMode);
-        // faint warm ground glow on lower floors (NOISE)
-        col += uMode * vec3(0.035, 0.01, 0.0) * exp(-max(vWorld.y, 0.0) / 14.0);
-        gl_FragColor = vec4(applyFog(col, vWorld), 1.0);
-      }`,
-    side: THREE.DoubleSide,
-  });
-}
-
-export function createEdgeMaterial() {
-  return new THREE.ShaderMaterial({
-    uniforms: U,
-    vertexShader: /* glsl */ `
-      varying vec3 vWorld;
-      void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: /* glsl */ `
       uniform float uTime; uniform float uMode; uniform float uLevel;
       varying vec3 vWorld;
       ${GLSL_HASH}
       ${GLSL_FOG}
       void main(){
-        float id = hash12(floor(vWorld.xz / 45.0));
-        vec3 orange = vec3(1.0, 0.45, 0.16);
-        vec3 nCol = mix(vec3(0.78, 0.8, 0.86), orange, step(0.8, id));
-        nCol *= 0.55 + 0.45 * smoothstep(0.0, 60.0, vWorld.y); // dimmer at street level
-        vec3 vCol = vec3(0.06);
+        vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+        if (dot(n, cameraPosition - vWorld) < 0.0) n = -n;
+        float roof = smoothstep(0.7, 0.9, abs(n.y));
+        vec3 L = normalize(vec3(-0.45, 0.8, -0.35));
+        float diff = clamp(dot(n, L) * 0.5 + 0.5, 0.0, 1.0);       // wrapped diffuse
+        float h = max(vWorld.y, 0.0);
+        float ground = 1.0 - exp(-h / 9.0);                          // contact shadow near street
+        float rim = pow(1.0 - abs(dot(n, normalize(cameraPosition - vWorld))), 3.0);
+
+        // VOICE — plaster
+        vec3 vCol = mix(vec3(0.2), vec3(0.86), diff * diff);
+        vCol = mix(vCol, vec3(0.98), roof);
+        vCol *= mix(0.55, 1.0, ground);
+
+        // NOISE — obsidian
+        vec3 nSide = mix(vec3(0.0025, 0.0026, 0.0034), vec3(0.016, 0.018, 0.026), diff);
+        nSide += vec3(0.006, 0.009, 0.016) * smoothstep(0.0, 180.0, h);       // cooler towards the top
+        vec3 nCol = mix(nSide, vec3(0.022, 0.024, 0.03), roof);
+        nCol += vec3(0.06, 0.018, 0.0) * exp(-h / 10.0) * (1.0 - roof);    // warm street glow
+        nCol += vec3(0.02, 0.03, 0.05) * rim;
+        // facade cells flicker with the noise level
+        vec2 cell = floor(vec2(vWorld.x + vWorld.z, h) / vec2(3.0, 3.5));
+        float r = hash12(cell + floor(uTime * 8.0));
+        nCol += vec3(1.0, 0.42, 0.12) * 0.35 * step(1.0 - uLevel * 0.25, r) * (1.0 - roof);
+
         vec3 col = mix(vCol, nCol, uMode);
 
-        // rising scan band
+        // slow rising scan band
         float scanY = mod(uTime * 22.0, 260.0) - 10.0;
-        float band = exp(-pow((vWorld.y - scanY) / 2.2, 2.0));
-        col = mix(col, mix(vec3(0.25, 0.35, 1.0), vec3(1.0, 0.75, 0.45), uMode), band * 0.9);
-
-        // audio flicker: chunks of edges flash with the live level (NOISE)
-        float r = hash12(floor(vWorld.xz / 10.0) + floor(uTime * 12.0));
-        col = mix(col, orange * 1.4, uMode * step(1.0 - uLevel * 0.5, r));
+        float band = exp(-pow((h - scanY) / 1.8, 2.0)) * (1.0 - roof);
+        col = mix(col * (1.0 - band * 0.08), col + band * vec3(0.5, 0.22, 0.06), uMode);
 
         gl_FragColor = vec4(applyFog(col, vWorld), 1.0);
       }`,
+    side: THREE.DoubleSide,
   });
 }
 
@@ -112,7 +102,6 @@ export function createTilesCity(
   renderer: THREE.WebGLRenderer,
   camera: THREE.PerspectiveCamera,
   material: THREE.Material,
-  edgeMaterial: THREE.Material,
   onFail: (err: unknown) => void,
 ): CityHandle | null {
   if (CITY_SOURCE === "procedural") return null;
@@ -152,16 +141,6 @@ export function createTilesCity(
         }
       });
       mesh.material = material;
-      // outline edges (feature edges only: ≥ 30° between faces)
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 30), edgeMaterial);
-      edges.userData.isEdge = true;
-      edges.raycast = () => {};
-      mesh.add(edges);
-    });
-  });
-  tiles.addEventListener("dispose-model", ({ scene }) => {
-    scene.traverse((o) => {
-      if (o.userData.isEdge) (o as THREE.LineSegments).geometry.dispose();
     });
   });
   tiles.addEventListener("load-error", ({ tile, error }) => {
@@ -222,7 +201,7 @@ export function createTilesCity(
 }
 
 /** Fallback / offline city: instanced blocks on a jittered street grid. */
-export function createProceduralCity(material: THREE.Material, edgeMaterial: THREE.Material): CityHandle {
+export function createProceduralCity(material: THREE.Material): CityHandle {
   const rand = mulberry32(20261216);
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
   const R = 1600;
@@ -259,24 +238,8 @@ export function createProceduralCity(material: THREE.Material, edgeMaterial: THR
   mesh.instanceMatrix.needsUpdate = true;
   mesh.frustumCulled = false;
 
-  // merged outline of every block
-  const boxEdges = new THREE.EdgesGeometry(box).attributes.position.array as Float32Array;
-  const ep = new Float32Array(boxEdges.length * matrices.length);
-  const v = new THREE.Vector3();
-  matrices.forEach((mm, i) => {
-    for (let k = 0; k < boxEdges.length; k += 3) {
-      v.set(boxEdges[k], boxEdges[k + 1], boxEdges[k + 2]).applyMatrix4(mm);
-      ep.set([v.x, v.y, v.z], i * boxEdges.length + k);
-    }
-  });
-  const eg = new THREE.BufferGeometry();
-  eg.setAttribute("position", new THREE.BufferAttribute(ep, 3));
-  const edges = new THREE.LineSegments(eg, edgeMaterial);
-  edges.frustumCulled = false;
-  const group = new THREE.Group();
-  group.add(mesh, edges);
   return {
-    object: group,
+    object: mesh,
     kind: "procedural",
     label: "SYNTH GRID",
     attribution: "",
@@ -284,7 +247,6 @@ export function createProceduralCity(material: THREE.Material, edgeMaterial: THR
     dispose() {
       box.dispose();
       mesh.dispose();
-      eg.dispose();
     },
   };
 }

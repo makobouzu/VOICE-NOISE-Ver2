@@ -9,7 +9,6 @@ import { distanceM, getOrigin, setOrigin, toLocal } from "@/lib/geo";
 import type { PathPoint, Recording } from "@/lib/recordings";
 import {
   createBuildingMaterial,
-  createEdgeMaterial,
   createGround,
   createProceduralCity,
   createTilesCity,
@@ -19,7 +18,6 @@ import { Heatmap } from "./heatmap";
 import { SignalShader } from "./post";
 import { buildRecVisual, disposeVisual, lineMaterials, type RecVisual } from "./recordings";
 import { COLORS, U } from "./theme";
-import { Traffic } from "./traffic";
 
 export type Filter = "all" | Mode;
 
@@ -47,10 +45,8 @@ export class CityScene {
   private disposed = false;
 
   private buildingMat = createBuildingMaterial();
-  private edgeMat = createEdgeMaterial();
   private city: CityHandle | null = null;
   private heatmap = new Heatmap(2600, window.innerWidth < 760 ? 28 : 20);
-  private traffic = new Traffic();
   private recGroup = new THREE.Group();
   private visuals = new Map<string, RecVisual>();
   private live: RecVisual | null = null;
@@ -105,7 +101,6 @@ export class CityScene {
 
     this.scene.add(createGround());
     this.scene.add(this.heatmap.object);
-    this.scene.add(this.traffic.object);
     this.scene.add(this.recGroup);
 
     this.playhead = new THREE.Mesh(
@@ -151,11 +146,11 @@ export class CityScene {
         this.scene.remove(this.city.object);
         this.city.dispose();
       }
-      this.city = createProceduralCity(this.buildingMat, this.edgeMat);
+      this.city = createProceduralCity(this.buildingMat);
       this.scene.add(this.city.object);
     };
     try {
-      this.city = createTilesCity(origin, this.renderer, this.camera, this.buildingMat, this.edgeMat, (err) => {
+      this.city = createTilesCity(origin, this.renderer, this.camera, this.buildingMat, (err) => {
         console.warn("[city] tileset failed, using procedural city", err);
         fallback();
       });
@@ -467,7 +462,6 @@ export class CityScene {
 
     this.controls.update();
     this.heatmap.update(dt);
-    this.traffic.update(dt);
     this.city?.update(this.camera);
     this.composer.render();
   };

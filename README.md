@@ -12,7 +12,7 @@ AIノイズキャンセリングフィルターが「人の声」と判定した
 - 誰でも録音・タイトル・説明を付けて保存できる。始点のピンをタップ → 再生すると**その録音の経路線が現れ**、カメラが経路全体を映す（普段は線を出さずピンだけ）。**波形のシークバーをタップ／ドラッグで好きな位置から再生**でき、再生済みの区間が経路上で光る
 - **ポートフォリオサイト等に iframe で埋め込んでも操作可能**（[13章](#13-iframe-で埋め込む)）
 - X（旧Twitter）などでURLを共有すると、英語のタイトル・説明・画像のカードが表示される（[14章](#14-x-などのシェア表示ogp)）
-- 演出: 人流ヒートマップ、高架鉄道のパルス、上空の交通ストリーム、スキャンライン
+- 演出: 人流ヒートマップ（地面から立ち上がる縦線）、スキャンライン
 
 ---
 
@@ -267,7 +267,7 @@ mic（48kHz・ブラウザ標準のNS/AGC/ECは無効）
 - 原点から20km以上離れた録音は地図に描かず、一覧から選ぶと移動します
 
 ### 演出用データ
-人流・鉄道・交通は**合成データ**です。実データにする場合は `src/three/heatmap.ts` / `traffic.ts` を人流オープンデータや公共交通オープンデータ（GTFS 等）に置き換えてください。
+人流ヒートマップは**合成データ**です。実データにする場合は `src/three/heatmap.ts` を人流オープンデータ等に置き換えてください。
 
 ### ディレクトリ
 ```
@@ -281,7 +281,7 @@ src/lib/recordings.ts           Firestore / Storage 読み書き
 src/three/CityScene.ts          シーン全体（原点移動・現在地・ピック・追従）
 src/three/city.ts               3D Tiles（Cesium ion / PLATEAU）・合成都市・建物（ベタ塗り＋エッジ線）
 src/three/recordings.ts         録音の経路線・ピン・再生済み区間
-src/three/heatmap.ts, traffic.ts, post.ts
+src/three/heatmap.ts, post.ts
 src/components/Waveform.tsx     波形シークバー
 src/components/App.tsx          UI（スマホ優先）
 src/app/opengraph-image.jpg     OGP画像

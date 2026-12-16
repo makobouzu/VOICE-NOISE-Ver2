@@ -126,14 +126,14 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
 .returnBtn.on { border-color: var(--accent); color: var(--accent); }
 
 .recBtn {
-  width: 78px; height: 78px; border-radius: 50%; display: grid; place-items: center; position: relative;
+  width: 78px; height: 78px; border-radius: 0; display: grid; place-items: center; position: relative;
   border: 1px solid var(--fg); background: var(--glass); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   transition: transform 0.2s var(--ease);
 }
 .recBtn:active:not(:disabled) { transform: scale(0.94); }
-.recBtn::before, .recBtn::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 1px dashed var(--line); pointer-events: none; }
-.recBtn .core { width: 32px; height: 32px; background: var(--accent); transition: all 0.25s var(--ease); border-radius: 50%; }
-.recBtn.noise, .recBtn.noise::before, .recBtn.noise::after, .recBtn.noise .core { border-radius: 0; }
+/* both modes use squares; colour (blue / red) tells VOICE and NOISE apart */
+.recBtn::before, .recBtn::after { content: ""; position: absolute; inset: -8px; border-radius: 0; border: 1px dashed var(--line); pointer-events: none; }
+.recBtn .core { width: 32px; height: 32px; background: var(--accent); transition: all 0.25s var(--ease); border-radius: 0; }
 .recording .recBtn .core { width: 24px; height: 24px; border-radius: 2px; }
 .recording .recBtn::after { border: 1px solid var(--accent); animation: pulse 1.4s var(--ease) infinite; }
 @keyframes pulse { from { transform: scale(0.9); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
@@ -212,6 +212,7 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
 .about summary { cursor: pointer; letter-spacing: 0.26em; font-size: 10px; color: var(--muted); list-style: none; }
 .about summary::before { content: "+ "; }
 .about[open] summary::before { content: "− "; }
+.about .credits { font-size: 9.5px; color: var(--muted); letter-spacing: 0.08em; }
 .about p { font-size: 12px; line-height: 1.85; margin: 12px 0 0; -webkit-user-select: text; user-select: text; }
 .intro a { color: var(--accent); }
 a.iconBtn { color: inherit; text-decoration: none; }

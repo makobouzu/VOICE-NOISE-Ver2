@@ -626,7 +626,6 @@ export default function App() {
               </li>
             ))}
           </ul>
-          {hud?.attribution && <p className="attr">{hud.attribution}</p>}
         </section>
       )}
 
@@ -780,6 +779,10 @@ export default function App() {
               {STATEMENT.map((t, i) => (
                 <p key={i}>{t}</p>
               ))}
+              <p className="credits">
+                CREDITS — 3D city model: PLATEAU (MLIT) via Cesium ion Japan 3D Buildings · outside Japan: © OpenStreetMap
+                contributors · AI filter: RNNoise (Xiph.Org)
+              </p>
             </details>
             <ol>
               <li>
