@@ -25,6 +25,10 @@ export const CITY_SOURCE: CitySource =
   (CESIUM_ION_TOKEN ? "cesium" : PLATEAU_TILESET_URL ? "plateau" : "procedural");
 
 /** rough Japan bounding box, used to pick the Japan vs. world building tileset */
+/** fill places without PLATEAU data with Cesium OSM Buildings (set NEXT_PUBLIC_OSM_FILL=false to turn off) */
+export const OSM_FILL = process.env.NEXT_PUBLIC_OSM_FILL !== "false";
+/** optional: a tileset.json to use as the fill instead of Cesium OSM Buildings (self-hosted / testing) */
+export const OSM_FILL_URL = process.env.NEXT_PUBLIC_OSM_FILL_URL ?? "";
 export const inJapan = (lat: number, lng: number) => lat > 20 && lat < 46.5 && lng > 122 && lng < 154;
 /** initial guess of ground ellipsoid height (m); auto-calibrated from loaded buildings */
 export const GROUND_ELLIPSOID_HEIGHT = num(process.env.NEXT_PUBLIC_GROUND_HEIGHT, 45);

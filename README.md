@@ -430,3 +430,21 @@ LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
 - 音源を開いている間・再生中・録音後の確認中は、マイクの返し（RETURN）を自動で無音にする。閉じると元の設定に戻る。
 - VOICE / NOISE とも、返しと再生にエフェクト（立体音響・残響）はかけない。AIが分離した音をそのまま聴く。
 - 声の判定しきい値は `worklets/rnnoise-processor.ts` の `threshold`（0.8）/ `attackFrames`（2）/ `holdFrames`（20）で調整できる。声が途切れる場合は threshold を 0.7 程度に下げる。
+
+### PLATEAU がない区域を OpenStreetMap の建物で埋める
+
+- 日本国内では、Cesium Japan 3D Buildings（PLATEAU）に加えて Cesium OSM Buildings（ion アセット 96188）も読み込み、PLATEAU の建物がない場所だけに OSM の建物を表示する。
+- 仕組み：PLATEAU の建物を真上から小さな白黒の地図（マスク）に数フレームおきに描き、OSM の建物は 1 棟ずつ中心位置を調べて、そこ（±7 m）に PLATEAU の建物があれば丸ごと非表示にする（頂点シェーダー）。
+- OSM の建物は Cesium の世界地形に合わせて置かれていて、日本の地形（PLATEAU 側）と数 m〜数十 m ずれる。そのため OSM の建物は 1 棟ずつ、その最下部を地面（y = 0、PLATEAU と同じ高さ）に下ろして表示している。
+- 読み込みに失敗（401 など）したときは、4 秒後・8 秒後に自動で読み込み直す。それでも失敗したら PLATEAU だけで表示を続ける。
+- OSM は形・高さが PLATEAU より大まか。PLATEAU の新しい建物がないところでは、OSM の建物がそのまま出ることもある。
+- 通信量とメモリが増える（OSM 側のキャッシュは PLATEAU の 35%）。オフにする場合は `.env.local` に `NEXT_PUBLIC_OSM_FILL=false`。
+- Cesium ion のトークンで、アセット 96188（Cesium OSM Buildings）にもアクセスできる必要がある（My Assets に追加済みか確認）。
+- クレジット：ABOUT に「© OpenStreetMap contributors (Cesium OSM Buildings)」を表示している（ODbL の表示義務）。
+
+### 建物表示の安定化
+
+- 建物の細かさ（どの LOD のタイルを出すか）は固定の解像度で判定する。描画の負荷に応じてピクセル比を自動で上げ下げしても、タイルが粗い/細かいを行き来しない（ちらつき対策）。
+- 地面の高さ補正は、細かいタイル（700 m 以下）だけで測り、補正値へ 0.2 秒ほどでなめらかに移る（ポンと跳ねない）。
+- 1.2 km を超える移動（遠い音源・GPS ボタン）はカメラを飛ばさず瞬時に切り替える。途中の街のタイルを読みに行かないので、着いた場所の建物が早く出る。
+- OSM の穴埋め用マスクは世界座標に固定して描きためる。PLATEAU のタイルが詳細化で一瞬消えても、OSM の建物が出たり消えたりしない。

@@ -4,10 +4,12 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { CITY_SOURCE, type Mode } from "@/lib/config";
+import { CITY_SOURCE, OSM_FILL, OSM_FILL_URL, inJapan, type Mode } from "@/lib/config";
 import { distanceM, getOrigin, setOrigin, toLatLng, toLocal } from "@/lib/geo";
 import type { PathPoint, Recording } from "@/lib/recordings";
 import {
+  FILL_MASK,
+  combineWithFill,
   createBuildingMaterial,
   createGround,
   createProceduralCity,
@@ -45,6 +47,12 @@ export class CityScene {
   private disposed = false;
 
   private buildingMat = createBuildingMaterial();
+  private fillMat = createBuildingMaterial({ fill: true });
+  // top-down map of where PLATEAU buildings stand, so the OSM fill can stay out of their way
+  private maskRT: THREE.WebGLRenderTarget | null = null;
+  private maskCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 6000);
+  private maskFrame = 0;
+  private maskAnchor: THREE.Vector2 | null = null;
   private city: CityHandle | null = null;
   private recGroup = new THREE.Group();
   private visuals = new Map<string, RecVisual>();
@@ -178,6 +186,37 @@ export class CityScene {
       );
     try {
       this.city = loadTiles(false);
+      // inside Japan: fill the places without PLATEAU data with Cesium OSM Buildings
+      if (this.city && this.city.kind === "tiles" && (CITY_SOURCE === "cesium" || OSM_FILL_URL) && OSM_FILL && inJapan(origin.lat, origin.lng)) {
+        let combined: CityHandle | null = null;
+        let tries = 0;
+        const makeFill = (): CityHandle | null =>
+          createTilesCity(
+            origin,
+            this.renderer,
+            this.camera,
+            this.fillMat,
+            (err) => {
+              combined?.failFill?.();
+              // a failed first request (e.g. a 401 while the access token is issued) often works a moment later
+              if (++tries <= 2) {
+                console.warn(`[city] OSM fill failed, retrying (${tries}/2)`, err);
+                window.setTimeout(() => {
+                  if (this.disposed || this.city !== combined) return;
+                  const next = makeFill();
+                  if (next) {
+                    const o = getOrigin();
+                    next.recenter?.(o.lat, o.lng, null);
+                    combined?.swapFill?.(next);
+                  }
+                }, 4000 * tries);
+              } else console.warn("[city] OSM fill failed — PLATEAU only", err);
+            },
+            { worldAsset: true, fill: true, url: OSM_FILL_URL || undefined },
+          );
+        combined = combineWithFill(this.city, makeFill());
+        this.city = combined;
+      }
     } catch (e) {
       console.warn(e);
       this.city = null;
@@ -210,6 +249,7 @@ export class CityScene {
     const p = toLocal(lat, lng); // new origin in the OLD frame
     setOrigin(lat, lng);
     this.groundMap.reset();
+    this.maskAnchor = null; // local coordinates changed: the coverage map starts over
     if (this.city?.recenter) this.city.recenter(lat, lng, alt);
     else this.loadCity({ lat, lng, alt });
     // rebuild every recording (and the live route) in the new local frame
@@ -378,6 +418,15 @@ export class CityScene {
 
   flyTo(x: number, z: number, dist = 500) {
     this.controls.autoRotate = false;
+    const tg = this.controls.target;
+    if (Math.hypot(x - tg.x, z - tg.z) > 1200) {
+      // far away: cut straight there, so the tiles of the streets in between are never requested
+      // and the destination gets the whole download queue
+      const d = new THREE.Vector3(x - tg.x, 0, z - tg.z);
+      tg.add(d);
+      this.camera.position.add(d);
+      this.controls.update();
+    }
     this.follow = new THREE.Vector3(x, 0, z);
     const dir = this.camera.position.clone().sub(this.controls.target).normalize();
     this.flyDist = dist;
@@ -648,11 +697,67 @@ export class CityScene {
     this.cullRecordings(t);
     this.adaptQuality(dt);
     this.city?.update(this.camera, this.controls.target);
+    this.updateFillMask();
     this.composer.render();
   };
 
+  /** every few frames: draw the PLATEAU buildings from straight above into a small white-on-black map */
+  private updateFillMask() {
+    const src = this.city?.maskSource;
+    if (!src) {
+      FILL_MASK.uMaskOn.value = 0;
+      return;
+    }
+    const phone = window.innerWidth < 760;
+    const tg = this.controls.target;
+    const size = phone ? 3600 : 4800;
+    // the map stays put in the world and keeps what it has seen; it moves (and starts over) only when
+    // the view has gone a quarter of the way to its edge, or the local frame was shifted
+    const reanchor = !this.maskAnchor || Math.hypot(tg.x - this.maskAnchor.x, tg.z - this.maskAnchor.y) > size * 0.25;
+    if (!reanchor && this.maskFrame++ % 4 !== 0) return;
+    if (!this.maskRT) {
+      const n = phone ? 768 : 1024;
+      this.maskRT = new THREE.WebGLRenderTarget(n, n, { depthBuffer: true, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
+      FILL_MASK.uMask.value = this.maskRT.texture;
+    }
+    if (reanchor) this.maskAnchor = new THREE.Vector2(tg.x, tg.z);
+    const ax = this.maskAnchor!.x, az = this.maskAnchor!.y;
+    const c = this.maskCam;
+    c.left = -size / 2;
+    c.right = size / 2;
+    c.top = size / 2;
+    c.bottom = -size / 2;
+    c.position.set(ax, 3000, az);
+    c.up.set(0, 0, -1);
+    c.lookAt(ax, 0, az);
+    c.updateProjectionMatrix();
+    c.updateMatrixWorld();
+    const r = this.renderer;
+    const prevTarget = r.getRenderTarget();
+    const prevClear = r.getClearColor(new THREE.Color());
+    const prevAlpha = r.getClearAlpha();
+    const prevAuto = r.autoClear;
+    const pass = this.buildingMat.uniforms.uMaskPass;
+    pass.value = 1;
+    r.setRenderTarget(this.maskRT);
+    if (reanchor) {
+      r.setClearColor(0x000000, 1);
+      r.clear(true, true, false);
+    } else r.clear(false, true, false); // keep the colour (what was seen), fresh depth
+    r.autoClear = false;
+    r.render(src, c);
+    r.autoClear = prevAuto;
+    pass.value = 0;
+    r.setRenderTarget(prevTarget);
+    r.setClearColor(prevClear, prevAlpha);
+    FILL_MASK.uMaskCenter.value.set(ax, az);
+    FILL_MASK.uMaskSize.value = size;
+    FILL_MASK.uMaskOn.value = 1;
+  }
+
   dispose() {
     this.disposed = true;
+    this.maskRT?.dispose();
     cancelAnimationFrame(this.raf);
     window.removeEventListener("resize", this.resize);
     document.removeEventListener("visibilitychange", this.onVisibility);

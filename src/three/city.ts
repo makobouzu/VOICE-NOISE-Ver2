@@ -28,11 +28,35 @@ import { GLSL_FOG, U } from "./theme";
  * Normals come from screen-space derivatives (3D Tiles often ship without normals).
  * Colours are linear (the output pass converts to sRGB).
  */
-export function createBuildingMaterial() {
+/** where the PLATEAU buildings are, seen from above (rendered by CityScene every few frames) */
+export const FILL_MASK = {
+  uMask: { value: null as THREE.Texture | null },
+  uMaskCenter: { value: new THREE.Vector2() },
+  uMaskSize: { value: 3000 },
+  uMaskOn: { value: 0 },
+};
+
+/**
+ * fill = true: the variant for Cesium OSM Buildings that fills areas without PLATEAU data.
+ * Each OSM building carries its own centre (aCenter, see computeCenters); if a PLATEAU building
+ * stands within a few metres of it, the whole OSM building is dropped in the vertex shader.
+ */
+export function createBuildingMaterial(opts: { fill?: boolean } = {}) {
+  const fill = !!opts.fill;
   return new THREE.ShaderMaterial({
-    uniforms: U,
+    uniforms: fill ? { ...U, ...FILL_MASK, uMaskPass: { value: 0 } } : { ...U, uMaskPass: { value: 0 } },
+    defines: fill ? { FILL: 1 } : {},
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
+      #ifdef FILL
+        attribute vec3 aCenter;
+        uniform sampler2D uMask; uniform vec2 uMaskCenter; uniform float uMaskSize; uniform float uMaskOn;
+        float plateauAt(vec2 xz){
+          vec2 uv = vec2((xz.x - uMaskCenter.x) / uMaskSize + 0.5, 0.5 - (xz.y - uMaskCenter.y) / uMaskSize);
+          if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
+          return texture2D(uMask, uv).r;
+        }
+      #endif
       void main(){
         vec4 p = vec4(position, 1.0);
         #ifdef USE_INSTANCING
@@ -40,13 +64,28 @@ export function createBuildingMaterial() {
         #endif
         vec4 w = modelMatrix * p;
         vWorld = w.xyz;
+        #ifdef FILL
+          // OSM buildings sit on Cesium's world terrain, which differs from Japan's by metres to tens of
+          // metres → stand every building on the street level (y = 0), like the PLATEAU buildings
+          vec3 base = (modelMatrix * vec4(aCenter, 1.0)).xyz;
+          w.y -= base.y;
+          vWorld = w.xyz;
+          if (uMaskOn > 0.5) {
+            vec2 c = base.xz;
+            float d = 7.0;
+            float hit = max(max(plateauAt(c), plateauAt(c + vec2(d, 0.0))), max(plateauAt(c - vec2(d, 0.0)),
+                        max(plateauAt(c + vec2(0.0, d)), plateauAt(c - vec2(0.0, d)))));
+            if (hit > 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; } // PLATEAU has it: drop the whole building
+          }
+        #endif
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uTime; uniform float uMode;
+      uniform float uTime; uniform float uMode; uniform float uMaskPass;
       varying vec3 vWorld;
       ${GLSL_FOG}
       void main(){
+        if (uMaskPass > 0.5) { gl_FragColor = vec4(1.0); return; }
         vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
         if (dot(n, cameraPosition - vWorld) < 0.0) n = -n;
         float roof = smoothstep(0.7, 0.9, abs(n.y));
@@ -80,9 +119,136 @@ export function createBuildingMaterial() {
   });
 }
 
+/**
+ * Gives every vertex the centre of the building it belongs to (attribute aCenter), so the fill
+ * shader can keep or drop whole buildings. Buildings are found as connected pieces of the mesh:
+ * vertices at the same position, or in the same triangle, belong together.
+ */
+function computeCenters(g: THREE.BufferGeometry, up: THREE.Vector3) {
+  const pos = g.getAttribute("position");
+  if (!pos || g.getAttribute("aCenter")) return;
+  const n = pos.count;
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const find = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  const join = (a: number, b: number) => {
+    a = find(a);
+    b = find(b);
+    if (a !== b) parent[a] = b;
+  };
+  const seen = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const k = Math.round(pos.getX(i) * 20) + "," + Math.round(pos.getY(i) * 20) + "," + Math.round(pos.getZ(i) * 20);
+    const j = seen.get(k);
+    if (j === undefined) seen.set(k, i);
+    else join(i, j);
+  }
+  const idx = g.getIndex();
+  const tri = idx ? idx.count : n;
+  for (let t = 0; t + 2 < tri; t += 3) {
+    const a = idx ? idx.getX(t) : t, b = idx ? idx.getX(t + 1) : t + 1, c = idx ? idx.getX(t + 2) : t + 2;
+    join(a, b);
+    join(b, c);
+  }
+  // per building: bounding box in the mesh's own axes, and its lowest point along the world's up
+  // (tiles may use Earth-centred axes, so "up" is not simply +y here)
+  const ux = up.x, uy = up.y, uz = up.z;
+  const box = new Map<number, number[]>(); // root → [minX, minY, minZ, maxX, maxY, maxZ, minUp]
+  for (let i = 0; i < n; i++) {
+    const r = find(i), x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), h = x * ux + y * uy + z * uz;
+    const b = box.get(r);
+    if (!b) box.set(r, [x, y, z, x, y, z, h]);
+    else {
+      if (x < b[0]) b[0] = x;
+      if (y < b[1]) b[1] = y;
+      if (z < b[2]) b[2] = z;
+      if (x > b[3]) b[3] = x;
+      if (y > b[4]) b[4] = y;
+      if (z > b[5]) b[5] = z;
+      if (h < b[6]) b[6] = h;
+    }
+  }
+  const foot = new Map<number, number[]>();
+  for (const [r, b] of box) {
+    const cx = (b[0] + b[3]) / 2, cy = (b[1] + b[4]) / 2, cz = (b[2] + b[5]) / 2;
+    const drop = cx * ux + cy * uy + cz * uz - b[6]; // centre → lowest point, along up
+    foot.set(r, [cx - ux * drop, cy - uy * drop, cz - uz * drop]);
+  }
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const f = foot.get(find(i))!;
+    out[i * 3] = f[0];
+    out[i * 3 + 1] = f[1];
+    out[i * 3 + 2] = f[2];
+  }
+  g.setAttribute("aCenter", new THREE.BufferAttribute(out, 3));
+}
+
+/** PLATEAU (Japan 3D Buildings) with Cesium OSM Buildings filling the places PLATEAU doesn't cover */
+export function combineWithFill(main: CityHandle, first: CityHandle | null): CityHandle {
+  if (!first) return main;
+  let fill: CityHandle = first;
+  const group = new THREE.Group();
+  group.add(main.object, fill.object);
+  fill.object.visible = false; // until the first PLATEAU tiles are in, so nothing doubles up
+  let fillOk = true;
+  let shown = false;
+  return {
+    object: group,
+    maskSource: main.object,
+    kind: "tiles",
+    label: main.label + " + OSM FILL",
+    attribution: main.attribution + " · © OpenStreetMap contributors",
+    progress: () => main.progress(),
+    idle: () => main.idle(),
+    update(cam, focus) {
+      main.update(cam, focus);
+      if (!fillOk) return;
+      if (!shown && main.idle()) fill.object.visible = shown = true;
+      fill.update(cam, focus);
+    },
+    recenter(lat, lng, alt) {
+      main.recenter?.(lat, lng, alt);
+      fill.recenter?.(lat, lng, alt);
+    },
+    settle() {
+      main.settle?.();
+      fill.settle?.();
+    },
+    failFill() {
+      fillOk = false;
+      fill.object.visible = false;
+    },
+    swapFill(next) {
+      group.remove(fill.object);
+      fill.dispose();
+      fill = next;
+      group.add(fill.object);
+      fill.object.visible = shown;
+      fillOk = true;
+    },
+    dispose() {
+      main.dispose();
+      fill.dispose();
+    },
+  };
+}
+
 /* ---------------------------------------------------------------- */
 
 export interface CityHandle {
+  /** (PLATEAU + fill) the buildings that hide the OSM fill under them */
+  maskSource?: THREE.Object3D;
+  /** (PLATEAU + fill) the OSM layer failed: keep PLATEAU alone */
+  failFill?(): void;
+  /** (PLATEAU + fill) put a freshly loaded OSM layer in place of a failed one */
+  swapFill?(next: CityHandle): void;
   object: THREE.Object3D;
   kind: "tiles" | "procedural";
   label: string;
@@ -114,15 +280,16 @@ export function createTilesCity(
   camera: THREE.PerspectiveCamera,
   material: THREE.Material,
   onFail: (err: unknown) => void,
-  opts: { worldAsset?: boolean } = {},
+  opts: { worldAsset?: boolean; fill?: boolean; url?: string } = {},
 ): CityHandle | null {
   if (CITY_SOURCE === "procedural") return null;
-  const useIon = CITY_SOURCE === "cesium" && !!CESIUM_ION_TOKEN;
-  if (!useIon && !PLATEAU_TILESET_URL) return null;
+  const useIon = !opts.url && CITY_SOURCE === "cesium" && !!CESIUM_ION_TOKEN;
+  const url = opts.url || PLATEAU_TILESET_URL;
+  if (!useIon && !url) return null;
 
   const japan = inJapan(origin.lat, origin.lng) && !opts.worldAsset;
   const assetId = japan ? CESIUM_ASSET_JAPAN : CESIUM_ASSET_WORLD;
-  const tiles = useIon ? new TilesRenderer() : new TilesRenderer(PLATEAU_TILESET_URL);
+  const tiles = useIon ? new TilesRenderer() : new TilesRenderer(url);
   if (useIon) tiles.registerPlugin(new CesiumIonAuthPlugin({ apiToken: CESIUM_ION_TOKEN, assetId, autoRefreshToken: true }));
 
   const draco = new DRACOLoader().setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.7/");
@@ -142,16 +309,24 @@ export function createTilesCity(
   tiles.registerPlugin(reorient);
 
   const phone = window.innerWidth < 760 || window.devicePixelRatio > 2;
-  tiles.errorTarget = phone ? 20 : 12;
+  tiles.errorTarget = opts.fill ? (phone ? 28 : 18) : phone ? 20 : 12;
   // The tile cache stops requesting new tiles when it is full (default 0.4 GB, shared by every
   // renderer). Textured PLATEAU buildings fill that quickly → raise it (lower on phones).
   // Only what is inside the camera's far plane (= fog distance, see CityScene) is requested, so a
   // moderate budget is enough; tiles left behind are evicted oldest-first.
-  tiles.lruCache.minBytesSize = (phone ? 0.22 : 0.45) * 1024 ** 3;
-  tiles.lruCache.maxBytesSize = (phone ? 0.32 : 0.65) * 1024 ** 3;
+  // the OSM fill is plain geometry and only matters where PLATEAU has nothing → a smaller budget
+  const k = opts.fill ? 0.35 : 1;
+  tiles.lruCache.minBytesSize = (phone ? 0.22 : 0.45) * k * 1024 ** 3;
+  tiles.lruCache.maxBytesSize = (phone ? 0.32 : 0.65) * k * 1024 ** 3;
   tiles.lruCache.unloadPercent = 0.25;
   tiles.setCamera(camera);
-  tiles.setResolutionFromRenderer(camera, renderer);
+  // detail is chosen for a FIXED resolution: the scene lowers its pixel ratio when the frame rate drops,
+  // and following that made tiles switch between coarse and fine over and over (flicker)
+  const setRes = (cam: THREE.Camera) => {
+    const pr = Math.min(window.devicePixelRatio || 1, 1.5);
+    tiles.setResolution(cam as THREE.PerspectiveCamera, Math.round(window.innerWidth * pr), Math.round(window.innerHeight * pr));
+  };
+  setRes(camera);
 
   let models = 0;
   let tileErrors = 0;
@@ -161,11 +336,29 @@ export function createTilesCity(
     rootLoaded = true;
     console.info("[city] root tileset loaded");
   });
+  const upM = new THREE.Matrix4();
+  const upN = new THREE.Matrix3();
   tiles.addEventListener("load-model", ({ scene }) => {
     if (++models === 1) console.info("[city] first building tile loaded");
     scene.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
+      if (opts.fill && mesh.geometry) {
+        // the world's up direction in this mesh's own coordinates (rotation only; height changes don't matter)
+        upM.identity();
+        let n: THREE.Object3D | null = mesh;
+        while (n && n !== scene) {
+          if (n.matrixAutoUpdate) n.updateMatrix();
+          upM.premultiply(n.matrix);
+          n = n.parent;
+        }
+        if (scene.matrixAutoUpdate) scene.updateMatrix();
+        upM.premultiply(scene.matrix);
+        tiles.group.updateMatrixWorld();
+        upM.premultiply(tiles.group.matrixWorld);
+        const up = new THREE.Vector3(0, 1, 0).applyMatrix3(upN.setFromMatrix4(upM).invert()).normalize();
+        computeCenters(mesh.geometry, up);
+      }
       const old = mesh.material;
       (Array.isArray(old) ? old : [old]).forEach((m) => {
         if (m !== material) {
@@ -224,6 +417,14 @@ export function createTilesCity(
     return true;
   };
 
+  // the level shown (cur) glides to the measured one (height), so a correction never pops
+  let cur = height;
+  const setLevel = (h: number) => {
+    cur = h;
+    reorient.transformLatLonHeightToOrigin(lat, lon, cur);
+    tiles.group.updateMatrixWorld(true);
+  };
+  let lastFrame = performance.now();
   let burstUntil = 0; // after a move: sample fast and apply at once
   const lastSettle = { x: 0, z: 0 };
   const settle = () => {
@@ -259,22 +460,22 @@ export function createTilesCity(
       samples.push({ min: box.min.y, d, size: Math.max(size.x, size.z) });
     });
     // the street where the user is looking: the finest tiles nearest the view centre, their median base
-    const fine = samples.filter((a) => a.size <= 700);
-    const pool = (fine.length >= 3 ? fine : samples).sort((a, b) => a.d - b.d).slice(0, 5);
+    // only detailed tiles: the coarse overview tiles that arrive first after a move can be tens of
+    // metres off, and levelling on them threw the city out of view
+    const pool = samples.filter((a) => a.size <= 700).sort((a, b) => a.d - b.d).slice(0, 5);
     if (pool.length < 3) return;
     const mins = pool.map((a) => a.min).sort((a, b) => a - b);
     const ground = mins[Math.floor(mins.length / 2)]; // relative to the CURRENT height
-    const target = height + ground; // absolute street level (ellipsoid height)
+    const target = cur + ground; // absolute street level (ellipsoid height); ground is measured against what is shown
     if (!Number.isFinite(target) || Math.abs(target - baseHeight) > MAX_DEV) return; // implausible sample
     // big error (first fix, after a jump) → apply now; small drift (finer tiles arrived, sloped area)
     // → apply when it is confirmed by the next sample, so the city doesn't twitch while panning
     const far = Math.abs(target - baseHeight) > SURE_DEV; // e.g. city → mountains: plausible, but check twice
     const burst = performance.now() < burstUntil;
     const big = (Math.abs(ground) > 4 || !calibrated || burst) && !far;
-    if (Math.abs(ground) > (burst ? 0.4 : 0.8) && (big || Math.abs(pending - target) < 1.5)) {
-      height = target;
-      reorient.transformLatLonHeightToOrigin(lat, lon, height);
-      tiles.group.updateMatrixWorld(true);
+    if (Math.abs(target - height) > (burst ? 0.6 : 1.0) && (big || Math.abs(pending - target) < 1.5)) {
+      height = target; // update() glides the shown level there
+      if (!calibrated) setLevel(height);
       if (!calibrated || Math.abs(ground) > 2) console.info(`[city] ground level ${height.toFixed(1)} m (ellipsoid), corrected ${ground.toFixed(1)} m`);
       calibrated = true;
       pending = NaN;
@@ -309,20 +510,23 @@ export function createTilesCity(
       fx.x = 0;
       fx.z = 0;
       settle();
-      reorient.transformLatLonHeightToOrigin(lat, lon, height);
-      tiles.group.updateMatrixWorld(true);
+      setLevel(height);
     },
     update(cam, focus) {
       cam.updateMatrixWorld();
-      tiles.setResolutionFromRenderer(cam as THREE.PerspectiveCamera, renderer);
+      setRes(cam);
       tiles.update();
       const now = performance.now();
+      const dt = Math.min(0.1, (now - lastFrame) / 1000);
+      lastFrame = now;
+      // glide the shown level to the measured one
+      if (Math.abs(height - cur) > 0.01) setLevel(Math.abs(height - cur) < 0.05 ? height : cur + (height - cur) * (1 - Math.exp(-dt * 5)));
       // keep levelling the ground where the user looks: fast at first, then every 2 s
       if (focus) {
         fx.x = focus.x;
         fx.z = focus.z;
         // the view travelled (pan, fly, follow-me): treat it as a move
-        if (Math.hypot(fx.x - lastSettle.x, fx.z - lastSettle.z) > 250) settle();
+        if (Math.hypot(fx.x - lastSettle.x, fx.z - lastSettle.z) > 600) settle();
       }
       const burst = now < burstUntil;
       if (now - lastCal > (burst ? 500 : calibrated ? 2000 : 700)) {
