@@ -67,19 +67,14 @@ export function createBuildingMaterial() {
         vec3 nSide = mix(vec3(0.0025, 0.0026, 0.0034), vec3(0.016, 0.018, 0.026), diff);
         nSide += vec3(0.006, 0.009, 0.016) * smoothstep(0.0, 180.0, h);       // cooler towards the top
         vec3 nCol = mix(nSide, vec3(0.022, 0.024, 0.03), roof);
-        nCol += vec3(0.06, 0.018, 0.0) * exp(-h / 10.0) * (1.0 - roof);    // warm street glow
         nCol += vec3(0.02, 0.03, 0.05) * rim;
-        // facade cells flicker with the noise level
-        vec2 cell = floor(vec2(vWorld.x + vWorld.z, h) / vec2(3.0, 3.5));
-        float r = hash12(cell + floor(uTime * 8.0));
-        nCol += vec3(1.0, 0.42, 0.12) * 0.35 * step(1.0 - uLevel * 0.25, r) * (1.0 - roof);
 
         vec3 col = mix(vCol, nCol, uMode);
 
         // slow rising scan band
         float scanY = mod(uTime * 22.0, 260.0) - 10.0;
         float band = exp(-pow((h - scanY) / 1.8, 2.0)) * (1.0 - roof);
-        col = mix(col * (1.0 - band * 0.08), col + band * vec3(0.5, 0.22, 0.06), uMode);
+        col = mix(col * (1.0 - band * 0.08), col + band * vec3(0.12, 0.14, 0.18), uMode);
 
         gl_FragColor = vec4(applyFog(col, vWorld), 1.0);
       }`,
@@ -99,6 +94,11 @@ export interface CityHandle {
   /** true when nothing is queued / downloading / parsing */
   idle(): boolean;
   update(camera: THREE.Camera): void;
+  /**
+   * Move the local origin without reloading (3D Tiles only): the already-loaded buildings are
+   * re-anchored, so moving across the city never empties the view.
+   */
+  recenter?(lat: number, lng: number, alt?: number | null): void;
   dispose(): void;
 }
 
@@ -131,15 +131,24 @@ export function createTilesCity(
   tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, ktxLoader: ktx2, meshoptDecoder: MeshoptDecoder }));
   // Japan 3D Buildings is a 3D Tiles 1.1 set with implicit tiling (subtrees) — required to load it
   tiles.registerPlugin(new ImplicitTilingPlugin());
-  tiles.registerPlugin(new UnloadTilesPlugin());
+  // free GPU memory of tiles that left the view (after 2 s, so quick pans don't thrash)
+  tiles.registerPlugin(new UnloadTilesPlugin({ delay: 2000 }));
 
-  const lat = THREE.MathUtils.degToRad(origin.lat);
-  const lon = THREE.MathUtils.degToRad(origin.lng);
+  let lat = THREE.MathUtils.degToRad(origin.lat);
+  let lon = THREE.MathUtils.degToRad(origin.lng);
   let height = origin.alt != null && Number.isFinite(origin.alt) ? origin.alt - 1.5 : GROUND_ELLIPSOID_HEIGHT;
   const reorient = new ReorientationPlugin({ lat, lon, height, recenter: true });
   tiles.registerPlugin(reorient);
 
-  tiles.errorTarget = window.devicePixelRatio > 1.5 ? 16 : 10;
+  const phone = window.innerWidth < 760 || window.devicePixelRatio > 2;
+  tiles.errorTarget = phone ? 20 : 12;
+  // The tile cache stops requesting new tiles when it is full (default 0.4 GB, shared by every
+  // renderer). Textured PLATEAU buildings fill that quickly → raise it (lower on phones).
+  // Only what is inside the camera's far plane (= fog distance, see CityScene) is requested, so a
+  // moderate budget is enough; tiles left behind are evicted oldest-first.
+  tiles.lruCache.minBytesSize = (phone ? 0.22 : 0.45) * 1024 ** 3;
+  tiles.lruCache.maxBytesSize = (phone ? 0.32 : 0.65) * 1024 ** 3;
+  tiles.lruCache.unloadPercent = 0.25;
   tiles.setCamera(camera);
   tiles.setResolutionFromRenderer(camera, renderer);
 
@@ -183,7 +192,7 @@ export function createTilesCity(
   const center = new THREE.Vector3();
   let lastCal = 0;
   let stable = 0;
-  const t0 = performance.now();
+  let t0 = performance.now();
   const calibrate = () => {
     const mins: number[] = [];
     tiles.forEachLoadedModel((scene) => {
@@ -221,6 +230,16 @@ export function createTilesCity(
       // runtime fields of TilesRendererBase that are missing from its .d.ts
       const t = tiles as unknown as { isLoading: boolean; stats: { queued: number; downloading: number; parsing: number } };
       return failed || (rootLoaded && !t.isLoading && t.stats.queued + t.stats.downloading + t.stats.parsing === 0);
+    },
+    recenter(newLat, newLng, alt) {
+      lat = THREE.MathUtils.degToRad(newLat);
+      lon = THREE.MathUtils.degToRad(newLng);
+      if (alt != null && Number.isFinite(alt)) height = alt - 1.5;
+      reorient.transformLatLonHeightToOrigin(lat, lon, height);
+      // terrain height differs at the new spot → calibrate again
+      stable = 0;
+      lastCal = 0;
+      t0 = performance.now();
     },
     update(cam) {
       cam.updateMatrixWorld();

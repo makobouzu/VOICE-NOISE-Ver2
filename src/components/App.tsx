@@ -80,6 +80,7 @@ export default function App() {
   const previewUrlRef = useRef<string | null>(null);
   const [hud, setHud] = useState<SceneStats | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [following, setFollowing] = useState(false);
   const [embedded, setEmbedded] = useState(false);
   const [isDemo] = useState(() => typeof location !== "undefined" && new URLSearchParams(location.search).has("demo"));
   useEffect(() => {
@@ -107,6 +108,7 @@ export default function App() {
     if (!mountRef.current) return;
     const s = new CityScene(mountRef.current);
     sceneRef.current = s;
+    s.onFollowChange = setFollowing;
     const iv = window.setInterval(() => setHud(s.getStats()), 300);
     return () => {
       window.clearInterval(iv);
@@ -202,11 +204,9 @@ export default function App() {
     loc.onStatus(setLocStatus);
     loc.subscribe((f) => {
       setFix(f);
-      const s = sceneRef.current;
-      if (!s) return;
-      // walked far away (e.g. on a train) → re-centre, but never mid-recording
-      if (!trackerRef.current && distanceM(getOrigin(), f) > RECENTER_M) s.setOrigin(f.lat, f.lng, f.alt);
-      s.setUser(f);
+      // the scene keeps its frame near the view on its own (see CityScene "shift"),
+      // so travelling by train / car just moves the marker — and the camera when following
+      sceneRef.current?.setUser(f);
     });
     const first = await loc.start(10000);
     const s = sceneRef.current;
@@ -260,6 +260,7 @@ export default function App() {
     audioCtx(); // unlock audio inside the user gesture (iOS)
     setEntered(true);
     sceneRef.current?.setAutoRotate(false);
+    if (locRef.current?.current) sceneRef.current?.setFollowUser(true); // start in "follow me"
     void startMic();
     const st = locRef.current?.status;
     if (st === "denied" || st === "unavailable") flash("LOCATION BLOCKED — SHOWING DEFAULT AREA", 5000);
@@ -276,6 +277,7 @@ export default function App() {
     if (distanceM(getOrigin(), f) > RECENTER_M) s.setOrigin(f.lat, f.lng, f.alt);
     s.setUser(f);
     s.flyToUser();
+    s.setFollowUser(true);
   }, [flash, locStatus]);
 
   /* -------------------------------------------------------- selection */
@@ -295,6 +297,7 @@ export default function App() {
       stopPlayback();
       const s = sceneRef.current;
       const rec = id ? recs.find((r) => r.id === id) : null;
+      if (id) s?.setFollowUser(false); // looking at a recording: stop chasing the user
       if (rec && s && distanceM(getOrigin(), rec.path[0]) > RECENTER_M) {
         s.setOrigin(rec.path[0].lat, rec.path[0].lng);
         const f = locRef.current?.current;
@@ -634,7 +637,13 @@ export default function App() {
               </svg>
             </a>
           )}
-          <button className="iconBtn" onClick={locate} aria-label="Go to my location" title="My location">
+          <button
+            className={`iconBtn ${following ? "on" : ""}`}
+            onClick={locate}
+            aria-label="Follow my location"
+            aria-pressed={following}
+            title={following ? "Following your location" : "Follow my location"}
+          >
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden>
               <circle cx="12" cy="12" r="4" fill="currentColor" />
               <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="1.5" />

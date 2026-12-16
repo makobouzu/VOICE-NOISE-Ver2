@@ -289,8 +289,15 @@ function deck(solid: number[], pts: P[], w: number, top: number) {
 
 interface TileEntry {
   key: string;
+  tx: number;
+  ty: number;
+  /** queued → loading → done | empty (no data) | failed (retried later with back-off) */
+  state: "queued" | "loading" | "done" | "empty" | "failed";
+  attempts?: number;
+  retryAt?: number;
   group: THREE.Group | null;
   center: { x: number; z: number };
+  d: number;
 }
 
 export class GroundMap {
@@ -298,26 +305,26 @@ export class GroundMap {
   private surfaceMat = createSurfaceMaterial();
   private waterMat = createWaterMaterial();
   private tiles = new Map<string, TileEntry>();
-  private queue: { tx: number; ty: number; key: string; d: number }[] = [];
   private active = 0;
   private template = 0;
   private failures = 0;
   private lastCenter = { x: Infinity, z: Infinity };
-  private radius = window.innerWidth < 760 ? 950 : 1350;
+  private lastRadius = 0;
+  private lastCheck = 0;
   private generation = 0;
   private requested = 0;
   private finished = 0;
+
+  /** @param solidMaterial material for bridge decks / piers (the building material) */
+  constructor(private solidMaterial: THREE.Material) {}
 
   /** 0..1 share of requested street tiles that have arrived */
   progress() {
     return this.requested === 0 ? 1 : Math.min(1, this.finished / this.requested);
   }
   idle() {
-    return this.queue.length === 0 && this.active === 0;
+    return this.active === 0 && ![...this.tiles.values()].some((t) => t.state === "queued");
   }
-
-  /** @param solidMaterial material for bridge decks / piers (the building material) */
-  constructor(private solidMaterial: THREE.Material) {}
 
   /** kept for API compatibility — colours follow the shared uMode uniform */
   setMode(_mode: Mode) {
@@ -329,81 +336,129 @@ export class GroundMap {
     this.generation++;
     this.tiles.forEach((t) => this.disposeTile(t));
     this.tiles.clear();
-    this.queue = [];
     this.requested = 0;
     this.finished = 0;
     this.lastCenter = { x: Infinity, z: Infinity };
   }
 
-  /** stream tiles around the camera target (local metres) */
-  update(target: { x: number; z: number }) {
-    if (Math.hypot(target.x - this.lastCenter.x, target.z - this.lastCenter.z) < 150) return;
-    this.lastCenter = { ...target };
+  /**
+   * Stream tiles around the camera target (local metres). `viewDist` = camera distance:
+   * zoomed out → load a wider ring.
+   */
+  update(target: { x: number; z: number }, viewDist = 600, fogFar = 3000) {
+    // no point loading streets that sit inside the fog
+    const radius = Math.min(
+      fogFar * 0.75,
+      THREE.MathUtils.clamp(viewDist * 1.6, window.innerWidth < 760 ? 800 : 1100, window.innerWidth < 760 ? 1600 : 2400),
+    );
+    const moved = Math.hypot(target.x - this.lastCenter.x, target.z - this.lastCenter.z);
+    const now = performance.now();
+    if (moved < 120 && Math.abs(radius - this.lastRadius) < 200 && now - this.lastCheck < 5000) return;
+    this.lastCheck = now;
+    this.lastCenter = { x: target.x, z: target.z };
+    this.lastRadius = radius;
     const ll = toLatLng(target.x, target.z);
     if (!(ll.lat > 20 && ll.lat < 46.5 && ll.lng > 122 && ll.lng < 154)) return; // Japan only
     const c = tileOf(ll.lat, ll.lng);
-    const span = 4;
-    const wanted = new Set<string>();
-    const add: typeof this.queue = [];
+    const tileM = 40075016 * Math.cos((ll.lat * Math.PI) / 180) / 2 ** Z;
+    const span = Math.ceil(radius / tileM) + 1;
     const centerOf = (tx: number, ty: number) => {
       const m = lngLat(tx, ty, 0.5, 0.5, 1);
       return toLocal(m.lat, m.lng);
     };
+    const wanted = new Set<string>();
     for (let dx = -span; dx <= span; dx++) {
       for (let dy = -span; dy <= span; dy++) {
         const tx = c.x + dx;
         const ty = c.y + dy;
         const mid = centerOf(tx, ty);
         const d = Math.hypot(mid.x - target.x, mid.z - target.z);
-        if (d > this.radius + 300) continue;
+        if (d > radius + tileM * 0.7) continue;
         const key = `${tx}/${ty}`;
         wanted.add(key);
-        if (!this.tiles.has(key)) add.push({ tx, ty, key, d });
+        const t = this.tiles.get(key);
+        if (t) {
+          t.d = d; // re-prioritise
+          if (t.state === "failed" && performance.now() > (t.retryAt ?? 0)) t.state = "queued";
+        } else {
+          this.tiles.set(key, { key, tx, ty, state: "queued", group: null, center: mid, d });
+          this.requested++;
+        }
       }
     }
+    // forget queued tiles that are no longer wanted (they will be re-queued if we come back),
+    // and free far loaded tiles
     this.tiles.forEach((t, key) => {
-      if (!wanted.has(key) && Math.hypot(t.center.x - target.x, t.center.z - target.z) > this.radius * 2) {
-        this.disposeTile(t);
+      if (wanted.has(key)) return;
+      if (t.state === "queued") {
+        this.tiles.delete(key);
+        this.requested = Math.max(this.finished, this.requested - 1);
+      } else if (t.state !== "loading" && Math.hypot(t.center.x - target.x, t.center.z - target.z) > radius * 1.5) {
+        this.disposeTile(t); // left behind → free the GPU buffers
         this.tiles.delete(key);
       }
     });
-    add.sort((a, b) => a.d - b.d);
-    this.requested += add.length - this.queue.length;
-    this.queue = add;
-    for (const q of add) this.tiles.set(q.key, { key: q.key, group: null, center: centerOf(q.tx, q.ty) });
+    // hard cap: if still too many, drop the farthest finished tiles
+    const MAX = window.innerWidth < 760 ? 60 : 110;
+    if (this.tiles.size > MAX) {
+      [...this.tiles.values()]
+        .filter((t) => t.state === "done" || t.state === "empty" || t.state === "failed")
+        .sort((a, b) => b.d - a.d)
+        .slice(0, this.tiles.size - MAX)
+        .forEach((t) => {
+          this.disposeTile(t);
+          this.tiles.delete(t.key);
+        });
+    }
     this.pump();
   }
 
   private pump() {
-    while (this.active < 6 && this.queue.length) {
-      const q = this.queue.shift()!;
+    while (this.active < 6) {
+      let next: TileEntry | null = null;
+      this.tiles.forEach((t) => {
+        if (t.state === "queued" && (!next || t.d < next.d)) next = t;
+      });
+      if (!next) return;
+      const entry = next as TileEntry;
+      entry.state = "loading";
       this.active++;
       const gen = this.generation;
-      this.load(q.tx, q.ty)
-        .then((group) => {
-          const entry = this.tiles.get(q.key);
-          if (gen !== this.generation || !entry || !group) {
-            group?.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+      this.load(entry.tx, entry.ty)
+        .then((res) => {
+          if (gen !== this.generation || this.tiles.get(entry.key) !== entry) {
+            if (res && res !== "empty" && res !== "failed") res.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
             return;
           }
-          entry.group = group;
-          this.object.add(group);
+          this.finished++;
+          if (res === "failed") {
+            entry.state = "failed";
+            entry.attempts = (entry.attempts ?? 0) + 1;
+            entry.retryAt = performance.now() + Math.min(60000, 4000 * 2 ** (entry.attempts - 1));
+            return;
+          }
+          if (res === "empty") {
+            entry.state = "empty";
+            return;
+          }
+          entry.state = "done";
+          entry.group = res;
+          this.object.add(res);
         })
         .finally(() => {
-          if (gen === this.generation) this.finished++;
           this.active--;
           this.pump();
         });
     }
   }
 
-  private async load(tx: number, ty: number): Promise<THREE.Group | null> {
-    if (this.template >= TEMPLATES.length) return null;
+  private async load(tx: number, ty: number): Promise<THREE.Group | "empty" | "failed"> {
+    if (this.template >= TEMPLATES.length) return "empty";
     const url = TEMPLATES[this.template].replace("{z}", String(Z)).replace("{x}", String(tx)).replace("{y}", String(ty));
     let buf: ArrayBuffer;
     try {
       const res = await fetch(url);
-      if (res.status === 404) return null; // no data (sea etc.)
+      if (res.status === 404) return "empty"; // no data (sea etc.)
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       buf = await res.arrayBuffer();
     } catch (e) {
@@ -411,12 +466,10 @@ export class GroundMap {
         console.warn("[ground] switching GSI tile set", e);
         this.template++;
         this.failures = 0;
-        this.lastCenter = { x: Infinity, z: Infinity };
-        this.tiles.forEach((t, k) => !t.group && this.tiles.delete(k));
       } else if (this.failures === 1) {
         console.warn("[ground] tile failed", url, e);
       }
-      return null;
+      return "failed";
     }
     this.failures = 0;
     return this.build(tx, ty, new VectorTile(new PbfReaderCtor(new Uint8Array(buf)) as ConstructorParameters<typeof VectorTile>[0]));
@@ -464,16 +517,16 @@ export class GroundMap {
       g.setAttribute("aKind", new THREE.Float32BufferAttribute(surf.kind, 1));
       g.setAttribute("aWidth", new THREE.Float32BufferAttribute(surf.width, 1));
       g.setIndex(surf.idx);
+      g.computeBoundingSphere();
       const m = new THREE.Mesh(g, this.surfaceMat);
-      m.renderOrder = 1;
-      m.frustumCulled = false;
+      m.renderOrder = 1; // drawn only when its tile is on screen (frustum culling)
       group.add(m);
     }
     if (solid.length) {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.Float32BufferAttribute(solid, 3));
+      g.computeBoundingSphere();
       const m = new THREE.Mesh(g, this.solidMaterial);
-      m.frustumCulled = false;
       group.add(m);
     }
 
@@ -505,9 +558,9 @@ export class GroundMap {
       if (pos.length) {
         const g = new THREE.BufferGeometry();
         g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+        g.computeBoundingSphere();
         const m = new THREE.Mesh(g, this.waterMat);
         m.renderOrder = 0;
-        m.frustumCulled = false;
         group.add(m);
       }
     }

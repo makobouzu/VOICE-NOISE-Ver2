@@ -5,7 +5,7 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { CITY_SOURCE, type Mode } from "@/lib/config";
-import { distanceM, getOrigin, setOrigin, toLocal } from "@/lib/geo";
+import { distanceM, getOrigin, setOrigin, toLatLng, toLocal } from "@/lib/geo";
 import type { PathPoint, Recording } from "@/lib/recordings";
 import {
   createBuildingMaterial,
@@ -61,7 +61,6 @@ export class CityScene {
   private follow: THREE.Vector3 | null = null;
   private level = 0;
   private levelKind: Mode = "voice";
-  private idleGlitch = 0;
   private fps = 60;
 
   private raycaster = new THREE.Raycaster();
@@ -87,13 +86,16 @@ export class CityScene {
     this.controls.dampingFactor = 0.07;
     this.controls.maxPolarAngle = THREE.MathUtils.degToRad(82);
     this.controls.minDistance = 40;
-    this.controls.maxDistance = 4200;
+    // you cannot pull back into pure fog: the city is meant to be seen up close
+    this.controls.maxDistance = window.innerWidth < 760 ? 1500 : 1900;
     this.controls.autoRotate = true;
     this.controls.autoRotateSpeed = 0.25;
     this.controls.target.set(0, 0, 0);
     this.controls.addEventListener("start", () => {
       this.controls.autoRotate = false;
       this.follow = null;
+      this.flyDir = null;
+      this.setFollowUser(false); // panning by hand pauses "follow me"
     });
 
     U.uFogColor.value.copy(COLORS.voiceBg);
@@ -126,6 +128,7 @@ export class CityScene {
     this.resize();
 
     window.addEventListener("resize", this.resize);
+    document.addEventListener("visibilitychange", this.onVisibility);
     const el = this.renderer.domElement;
     el.addEventListener("pointerdown", this.onDown);
     el.addEventListener("pointerup", this.onUp);
@@ -194,25 +197,43 @@ export class CityScene {
   /* --------------------------------------------------------- public API */
 
   /** Re-centre the whole world on a new lat/lng (user's GPS, or a far-away recording). */
-  setOrigin(lat: number, lng: number, alt?: number | null) {
+  /**
+   * Re-centre the local frame on lat/lng.
+   *  "jump"  : the camera moves there (GPS at start-up, a far-away recording)
+   *  "shift" : the view stays exactly where it is — used while travelling / panning far,
+   *            so the scene keeps precision and the ground stays flat (no Earth curvature drift)
+   * 3D Tiles are re-anchored in place (no reload); streets reload around the view.
+   */
+  setOrigin(lat: number, lng: number, alt?: number | null, how: "jump" | "shift" = "jump") {
     const o = getOrigin();
     if (distanceM(o, { lat, lng }) < 30 && this.city) return;
+    const p = toLocal(lat, lng); // new origin in the OLD frame
     setOrigin(lat, lng);
     this.groundMap.reset();
-    this.loadCity({ lat, lng, alt });
-    // rebuild every recording in the new local frame
+    if (this.city?.recenter) this.city.recenter(lat, lng, alt);
+    else this.loadCity({ lat, lng, alt });
+    // rebuild every recording (and the live route) in the new local frame
     for (const v of this.visuals.values()) {
       this.recGroup.remove(v.group);
       disposeVisual(v);
     }
     this.visuals.clear();
     this.setRecordings(this.lastList);
-    if (this.selectedId) this.setSelected(this.selectedId);
-    // jump camera to the new origin keeping the viewing angle
-    const off = this.camera.position.clone().sub(this.controls.target);
-    this.controls.target.set(0, 0, 0);
-    this.camera.position.copy(off.setLength(Math.min(off.length(), 700)));
-    this.follow = null;
+    if (this.selectedId) this.setSelected(this.selectedId, false);
+    if (this.lastLive) this.setLive(this.lastLive.path, this.lastLive.mode, [], false);
+    if (this.you.visible) this.you.position.sub(new THREE.Vector3(p.x, 0, p.z));
+    if (how === "shift") {
+      const d = new THREE.Vector3(p.x, 0, p.z);
+      this.camera.position.sub(d);
+      this.controls.target.sub(d);
+      this.follow?.sub(d);
+      this.controls.update();
+    } else {
+      const off = this.camera.position.clone().sub(this.controls.target);
+      this.controls.target.set(0, 0, 0);
+      this.camera.position.copy(off.setLength(Math.min(off.length(), 700)));
+      this.follow = null;
+    }
   }
 
   /** user's live GPS position ("you are here") */
@@ -267,13 +288,13 @@ export class CityScene {
     this.applyVisibility();
   }
 
-  setSelected(id: string | null) {
+  setSelected(id: string | null, fly = true) {
     if (id !== this.selectedId) this.routeShown = false;
     this.selectedId = id;
     this.applyVisibility();
     if (id) {
       const v = this.visuals.get(id);
-      if (v) this.flyTo(v.local[0].x, v.local[0].z, window.innerWidth < 760 ? 560 : 380);
+      if (v && fly) this.flyTo(v.local[0].x, v.local[0].z, window.innerWidth < 760 ? 560 : 380);
     } else {
       this.playhead.visible = false;
     }
@@ -318,7 +339,10 @@ export class CityScene {
   }
 
   /** live recording path (null to clear) */
-  setLive(path: PathPoint[] | null, mode: Mode, levels: number[]) {
+  private lastLive: { path: PathPoint[]; mode: Mode } | null = null;
+
+  setLive(path: PathPoint[] | null, mode: Mode, levels: number[], follow = true) {
+    this.lastLive = path && path.length ? { path, mode } : null;
     if (this.live) {
       this.recGroup.remove(this.live.group);
       disposeVisual(this.live);
@@ -328,8 +352,22 @@ export class CityScene {
     void levels;
     this.live = buildRecVisual({ mode, path }, true);
     this.recGroup.add(this.live.group);
+    if (!follow || this.followUser) return; // when following the user, the user marker leads
     const last = toLocal(path[path.length - 1].lat, path[path.length - 1].lng);
     this.follow = new THREE.Vector3(last.x, 0, last.z);
+  }
+
+  /* ------------------------------------------------------------ follow me */
+  private followUser = false;
+  /** notified when follow mode turns on/off (e.g. the user pans away) */
+  onFollowChange?: (on: boolean) => void;
+
+  /** keep the camera centred on the user's live position (travel mode) */
+  setFollowUser(on: boolean) {
+    if (this.followUser === on) return;
+    this.followUser = on;
+    if (on) this.controls.autoRotate = false;
+    this.onFollowChange?.(on);
   }
 
   /** audio level 0..1 → visuals (ripple in VOICE, glitch in NOISE) */
@@ -351,6 +389,7 @@ export class CityScene {
   /** place the camera explicitly (used by the screenshot script) */
   setView(x: number, z: number, dist: number, azimuthDeg: number, elevationDeg: number) {
     this.controls.autoRotate = false;
+    this.setFollowUser(false);
     this.follow = null;
     this.flyDir = null;
     const az = THREE.MathUtils.degToRad(azimuthDeg);
@@ -468,8 +507,68 @@ export class CityScene {
     (this.signal.uniforms.uRes.value as THREE.Vector2).set(w * pr, h * pr);
   };
 
+  /* -------------------------------------------------------- efficiency */
+  private lastCull = 0;
+  /** hide recording routes/pins that are far outside the fog (checked twice a second) */
+  private cullRecordings(t: number) {
+    if (t - this.lastCull < 0.5) return;
+    this.lastCull = t;
+    const tg = this.controls.target;
+    const lim = U.uFogFar.value * 1.2;
+    for (const [id, v] of this.visuals) {
+      const inFilter = this.filter === "all" || this.filter === v.rec?.mode;
+      const s = v.local[0];
+      const near = Math.hypot(s.x - tg.x, s.z - tg.z) < lim || id === this.selectedId;
+      v.group.visible = inFilter && near;
+    }
+  }
+
+  private fpsLow = 0;
+  private fpsHigh = 0;
+  private basePR = Math.min(window.devicePixelRatio, 1.5);
+  /** lower the resolution when frames drop; restore it when there is headroom */
+  private adaptQuality(dt: number) {
+    if (new URLSearchParams(location.search).has("hires")) return;
+    const pr = this.renderer.getPixelRatio();
+    if (this.fps < 38) {
+      this.fpsLow += dt;
+      this.fpsHigh = 0;
+    } else if (this.fps > 56) {
+      this.fpsHigh += dt;
+      this.fpsLow = 0;
+    } else {
+      this.fpsLow = this.fpsHigh = 0;
+    }
+    if (this.fpsLow > 2.5 && pr > 0.75) {
+      this.setPixelRatio(Math.max(0.75, pr - 0.25));
+      this.fpsLow = 0;
+    } else if (this.fpsHigh > 6 && pr < this.basePR) {
+      this.setPixelRatio(Math.min(this.basePR, pr + 0.25));
+      this.fpsHigh = 0;
+    }
+  }
+  private setPixelRatio(pr: number) {
+    this.renderer.setPixelRatio(pr);
+    this.resize();
+  }
+
+  /** pause drawing while the tab / app is in the background (battery) */
+  private onVisibility = () => {
+    if (document.hidden) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    } else if (!this.raf && !this.disposed) {
+      this.timer.update();
+      this.loop();
+    }
+  };
+
   private loop = () => {
     if (this.disposed) return;
+    if (document.hidden) {
+      this.raf = 0;
+      return;
+    }
     this.raf = requestAnimationFrame(this.loop);
     this.timer.update();
     const dt = Math.min(this.timer.getDelta(), 0.1);
@@ -486,11 +585,36 @@ export class CityScene {
     // audio-reactive
     const lv = Math.min(1, this.level);
     U.uLevel.value += (lv - U.uLevel.value) * Math.min(1, dt * 12);
-    this.idleGlitch = Math.random() < 0.006 ? 0.1 + Math.random() * 0.2 : this.idleGlitch * 0.82;
-    const glitch = this.levelKind === "noise" ? lv * 0.9 : 0;
-    this.signal.uniforms.uGlitch.value = Math.max(glitch, m * this.idleGlitch * 0.5);
+    // NOISE: the whole frame turns to static — faint when quiet, thick when loud; tearing only when loud
+    const noiseLv = this.levelKind === "noise" ? lv : 0;
+    this.signal.uniforms.uStatic.value = m * (0.12 + noiseLv * 0.8);
+    this.signal.uniforms.uTear.value = Math.max(0, noiseLv - 0.35) * 1.4;
     this.signal.uniforms.uRipple.value = this.levelKind === "voice" ? lv : 0;
     this.signal.uniforms.uTime.value = t;
+
+    // follow me: the target glides to the user's position
+    if (this.followUser && this.you.visible) {
+      const y = this.you.position;
+      if (!this.follow) this.follow = new THREE.Vector3();
+      this.follow.set(y.x, 0, y.z);
+    }
+
+    // keep the local frame close to what is on screen (travel / long pans)
+    const tg = this.controls.target;
+    if (Math.hypot(tg.x, tg.z) > 4000) {
+      const ll = toLatLng(tg.x, tg.z);
+      this.setOrigin(ll.lat, ll.lng, null, "shift");
+    }
+
+    // fog: follows the zoom a little but is capped, so pulling back fades the city into haze
+    // instead of drawing a huge area (keeps the GPU / network load small)
+    const camDist = this.camera.position.distanceTo(this.controls.target);
+    const phone = window.innerWidth < 760;
+    U.uFogNear.value = Math.min(phone ? 700 : 900, 300 + camDist * 0.45);
+    U.uFogFar.value = Math.min(phone ? 2400 : 3000, 1500 + camDist * 0.9);
+    // nothing beyond the fog is drawn — and 3D Tiles only request what is inside the far plane
+    this.camera.far = U.uFogFar.value * 1.05;
+    this.camera.updateProjectionMatrix();
 
     // camera follow / fly
     if (this.follow) {
@@ -519,7 +643,9 @@ export class CityScene {
     }
 
     this.controls.update();
-    this.groundMap.update(this.controls.target);
+    this.groundMap.update(this.controls.target, camDist, U.uFogFar.value);
+    this.cullRecordings(t);
+    this.adaptQuality(dt);
     this.city?.update(this.camera);
     this.composer.render();
   };
@@ -528,6 +654,7 @@ export class CityScene {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     window.removeEventListener("resize", this.resize);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.controls.dispose();
     this.city?.dispose();
     for (const v of this.visuals.values()) disposeVisual(v);
