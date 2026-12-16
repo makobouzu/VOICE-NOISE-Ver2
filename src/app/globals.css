@@ -243,8 +243,14 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
 a.iconBtn { color: inherit; text-decoration: none; }
 .intro ol { padding-left: 18px; line-height: 1.9; font-size: 12px; margin: 0 0 16px; }
 .intro .notice { font-size: 11px; }
-.enter { margin-top: 18px; width: 100%; height: 56px; border: 1px solid var(--fg); letter-spacing: 0.4em; font-size: 13px; }
-.enter:active { background: var(--fg); color: var(--bg); }
+.enter { position: relative; overflow: hidden; margin-top: 18px; width: 100%; height: 56px; border: 1px solid var(--fg); letter-spacing: 0.4em; font-size: 13px; }
+.enter .enterBar { position: absolute; inset: 0; background: var(--accent); opacity: 0.18; transform-origin: left; transition: transform 0.35s var(--ease); }
+.enter .enterLabel { position: relative; }
+.enter.loading { cursor: progress; opacity: 1; letter-spacing: 0.24em; font-size: 11px; color: var(--muted); }
+.enter.loading .enterLabel { animation: blink 1.4s steps(2, end) infinite; }
+.enter.ready .enterBar { opacity: 0; }
+.enter.ready:active { background: var(--fg); color: var(--bg); }
+@keyframes blink { 50% { opacity: 0.45; } }
 
 .toast {
   position: absolute; z-index: 30; left: var(--pad); right: var(--pad); top: calc(var(--sat) + 140px);
@@ -271,7 +277,7 @@ a.iconBtn { color: inherit; text-decoration: none; }
   .sheet { left: auto; right: var(--pad); width: 380px; top: calc(var(--sat) + 76px); bottom: auto; max-height: calc(100dvh - 300px); }
   .modal { align-items: center; }
   .dialog { width: 460px; border: 1px solid var(--fg); padding: 22px; }
-  .enter { width: auto; padding: 0 30px; }
+  .enter { width: auto; min-width: 360px; padding: 0 30px; }
   .toast { left: 50%; right: auto; transform: translateX(-50%); top: 50%; max-width: 80vw; }
   .credit { display: block; position: absolute; right: var(--pad); bottom: calc(var(--sab) + 14px); z-index: 4; font-size: 8.5px; letter-spacing: 0.16em; color: var(--muted); max-width: 40vw; text-align: right; }
 }

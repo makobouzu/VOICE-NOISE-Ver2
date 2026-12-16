@@ -94,6 +94,10 @@ export interface CityHandle {
   kind: "tiles" | "procedural";
   label: string;
   attribution: string;
+  /** 0..1 loading progress of what the camera currently needs */
+  progress(): number;
+  /** true when nothing is queued / downloading / parsing */
+  idle(): boolean;
   update(camera: THREE.Camera): void;
   dispose(): void;
 }
@@ -141,7 +145,12 @@ export function createTilesCity(
 
   let models = 0;
   let tileErrors = 0;
-  tiles.addEventListener("load-root-tileset", () => console.info("[city] root tileset loaded"));
+  let rootLoaded = false;
+  let failed = false;
+  tiles.addEventListener("load-root-tileset", () => {
+    rootLoaded = true;
+    console.info("[city] root tileset loaded");
+  });
   tiles.addEventListener("load-model", ({ scene }) => {
     if (++models === 1) console.info("[city] first building tile loaded");
     scene.traverse((o) => {
@@ -158,7 +167,10 @@ export function createTilesCity(
     });
   });
   tiles.addEventListener("load-error", ({ tile, error, url }) => {
-    if (!tile) onFail(error); // root tileset failed
+    if (!tile) {
+      failed = true;
+      onFail(error); // root tileset failed
+    }
     else if (++tileErrors <= 3) console.warn("[city] tile failed", String(url), error);
   });
   window.setTimeout(() => {
@@ -200,6 +212,16 @@ export function createTilesCity(
     kind: "tiles",
     label: useIon ? (japan ? "JAPAN 3D BUILDINGS · PLATEAU" : "OSM BUILDINGS") : "PLATEAU 3D TILES",
     attribution: useIon && !japan ? "© OpenStreetMap contributors · Cesium ion" : "3D都市モデル（国土交通省 PLATEAU）を加工して作成",
+    progress() {
+      if (failed) return 1;
+      if (!rootLoaded) return 0.05;
+      return Math.max(0.1, tiles.loadProgress);
+    },
+    idle() {
+      // runtime fields of TilesRendererBase that are missing from its .d.ts
+      const t = tiles as unknown as { isLoading: boolean; stats: { queued: number; downloading: number; parsing: number } };
+      return failed || (rootLoaded && !t.isLoading && t.stats.queued + t.stats.downloading + t.stats.parsing === 0);
+    },
     update(cam) {
       cam.updateMatrixWorld();
       tiles.setResolutionFromRenderer(cam as THREE.PerspectiveCamera, renderer);
@@ -261,6 +283,8 @@ export function createProceduralCity(material: THREE.Material, reason = ""): Cit
     kind: "procedural",
     label: reason ? `SYNTH GRID · ${reason}` : "SYNTH GRID",
     attribution: "",
+    progress: () => 1,
+    idle: () => true,
     update() {},
     dispose() {
       box.dispose();

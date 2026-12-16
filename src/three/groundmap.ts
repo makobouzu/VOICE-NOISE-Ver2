@@ -305,6 +305,16 @@ export class GroundMap {
   private lastCenter = { x: Infinity, z: Infinity };
   private radius = window.innerWidth < 760 ? 950 : 1350;
   private generation = 0;
+  private requested = 0;
+  private finished = 0;
+
+  /** 0..1 share of requested street tiles that have arrived */
+  progress() {
+    return this.requested === 0 ? 1 : Math.min(1, this.finished / this.requested);
+  }
+  idle() {
+    return this.queue.length === 0 && this.active === 0;
+  }
 
   /** @param solidMaterial material for bridge decks / piers (the building material) */
   constructor(private solidMaterial: THREE.Material) {}
@@ -320,6 +330,8 @@ export class GroundMap {
     this.tiles.forEach((t) => this.disposeTile(t));
     this.tiles.clear();
     this.queue = [];
+    this.requested = 0;
+    this.finished = 0;
     this.lastCenter = { x: Infinity, z: Infinity };
   }
 
@@ -356,6 +368,7 @@ export class GroundMap {
       }
     });
     add.sort((a, b) => a.d - b.d);
+    this.requested += add.length - this.queue.length;
     this.queue = add;
     for (const q of add) this.tiles.set(q.key, { key: q.key, group: null, center: centerOf(q.tx, q.ty) });
     this.pump();
@@ -377,6 +390,7 @@ export class GroundMap {
           this.object.add(group);
         })
         .finally(() => {
+          if (gen === this.generation) this.finished++;
           this.active--;
           this.pump();
         });

@@ -380,6 +380,31 @@ export class CityScene {
     return v ? { x: v.local[0].x, z: v.local[0].z } : null;
   }
 
+  /** combined loading state of buildings + streets for the current view */
+  readiness(): { progress: number; idle: boolean } {
+    const c = this.city;
+    const cityP = c ? c.progress() : 0;
+    const groundP = this.groundMap.progress();
+    return {
+      progress: Math.min(1, cityP * 0.8 + groundP * 0.2),
+      idle: !!c && c.idle() && this.groundMap.idle(),
+    };
+  }
+
+  /** hold / resume the idle camera orbit (paused while the city loads) */
+  setAutoRotate(on: boolean) {
+    this.controls.autoRotate = on;
+  }
+
+  /** place the camera on the user immediately (no fly animation) — used before entering */
+  frameUser(dist = window.innerWidth < 760 ? 640 : 460) {
+    if (!this.you.visible) return false;
+    const d = this.camera.position.clone().sub(this.controls.target);
+    const az = THREE.MathUtils.radToDeg(Math.atan2(d.x, d.z));
+    this.setView(this.you.position.x, this.you.position.z, dist, az, 38);
+    return true;
+  }
+
   getTarget() {
     return { x: this.controls.target.x, z: this.controls.target.z };
   }

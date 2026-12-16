@@ -208,26 +208,62 @@ export default function App() {
       if (!trackerRef.current && distanceM(getOrigin(), f) > RECENTER_M) s.setOrigin(f.lat, f.lng, f.alt);
       s.setUser(f);
     });
-    const first = await loc.start();
+    const first = await loc.start(10000);
     const s = sceneRef.current;
     if (first && s) {
+      // build the city at the user's position BEFORE they enter, framed exactly as they will see it
       s.setOrigin(first.lat, first.lng, first.alt);
       s.setUser(first);
-      s.flyToUser();
-    } else if (!first) {
-      flash(
-        loc.status === "denied" ? "LOCATION BLOCKED — SHOWING DEFAULT AREA" : "NO GPS FIX — SHOWING DEFAULT AREA",
-        5000,
-      );
+      s.frameUser();
     }
-  }, [flash]);
+    setLoadStage("city");
+    return first;
+  }, []);
+
+  /* ------------------------------------------------- loading gate (intro) */
+  type LoadStage = "locating" | "city" | "ready";
+  const [loadStage, setLoadStage] = useState<LoadStage>("locating");
+  const [loadPct, setLoadPct] = useState(0);
+
+  // 1. ask for the location as soon as the page opens (no gesture needed)
+  useEffect(() => {
+    sceneRef.current?.setAutoRotate(false);
+    void startLocation();
+  }, [startLocation]);
+
+  // 2. wait until buildings + streets for the opening view have finished streaming
+  useEffect(() => {
+    if (loadStage !== "city") return;
+    const t0 = performance.now();
+    let idleSince = 0;
+    const iv = window.setInterval(() => {
+      const s = sceneRef.current;
+      if (!s) return;
+      const r = s.readiness();
+      setLoadPct((p) => Math.max(p, Math.round(r.progress * 100)));
+      const now = performance.now();
+      idleSince = r.idle ? idleSince || now : 0;
+      const settled = idleSince && now - idleSince > 900 && now - t0 > 1200;
+      const timedOut = now - t0 > 30000; // never trap people behind the intro
+      if (settled || timedOut) {
+        window.clearInterval(iv);
+        setLoadPct(100);
+        setLoadStage("ready");
+        s.setAutoRotate(true);
+      }
+    }, 200);
+    return () => window.clearInterval(iv);
+  }, [loadStage]);
 
   const enter = useCallback(() => {
+    if (loadStage !== "ready") return;
     audioCtx(); // unlock audio inside the user gesture (iOS)
     setEntered(true);
+    sceneRef.current?.setAutoRotate(false);
     void startMic();
-    void startLocation();
-  }, [startMic, startLocation]);
+    const st = locRef.current?.status;
+    if (st === "denied" || st === "unavailable") flash("LOCATION BLOCKED — SHOWING DEFAULT AREA", 5000);
+  }, [loadStage, startMic, flash]);
 
   const locate = useCallback(() => {
     const s = sceneRef.current;
@@ -869,8 +905,20 @@ export default function App() {
               <br />
               Uses your microphone and location. Recordings you save are public.
             </p>
-            <button className="enter" onClick={enter}>
-              ENTER ⟶
+            <button
+              className={`enter ${loadStage === "ready" ? "ready" : "loading"}`}
+              onClick={enter}
+              disabled={loadStage !== "ready"}
+              aria-busy={loadStage !== "ready"}
+            >
+              <span className="enterBar" style={{ transform: `scaleX(${loadStage === "locating" ? 0.04 : loadPct / 100})` }} />
+              <span className="enterLabel">
+                {loadStage === "locating"
+                  ? "LOCATING YOU…"
+                  : loadStage === "city"
+                    ? `BUILDING THE CITY  ${String(loadPct).padStart(2, "0")}%`
+                    : "ENTER ⟶"}
+              </span>
             </button>
           </div>
         </section>
