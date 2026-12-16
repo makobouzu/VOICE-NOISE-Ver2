@@ -53,6 +53,51 @@ export class CityScene {
   private maskCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 6000);
   private maskFrame = 0;
   private maskAnchor: THREE.Vector2 | null = null;
+  // long moves: free the old place's tiles, then make sure buildings really appear at the new one
+  private moveAt = 0;
+  private freed = true;
+  private recover = 0;
+  private lastCheck = 0;
+  private watching = false; // only right after a long move (or a reload) — empty places stay quiet otherwise
+  private markMove(free = true) {
+    this.moveAt = performance.now();
+    this.freed = !free;
+    this.recover = 0;
+    this.watching = true;
+  }
+  private watchCity() {
+    const c = this.city;
+    if (!c || c.kind !== "tiles" || !c.visibleCount) return;
+    const now = performance.now();
+    if (!this.freed && now - this.moveAt > 400) {
+      this.freed = true; // one update has marked what the new view uses → everything else can go
+      c.freeUnused?.();
+    }
+    if (!this.watching || now - this.lastCheck < 1000) return;
+    this.lastCheck = now;
+    if (c.visibleCount() > 0) {
+      this.watching = false; // buildings are there: nothing to watch until the next move
+      return;
+    }
+    const since = now - this.moveAt;
+    // still downloading is not stuck: act only when the loader has nothing left to do
+    if (!c.idle()) return;
+    if (this.recover === 0 && since > 7000) {
+      this.recover = 1;
+      console.warn("[city] no buildings 7 s after the move — freeing the cache and retrying");
+      c.freeUnused?.();
+      c.settle?.();
+    } else if (this.recover === 1 && since > 15000) {
+      this.recover = 2;
+      console.warn("[city] still no buildings — reloading the city here");
+      const o = getOrigin();
+      this.loadCity({ lat: o.lat, lng: o.lng, alt: null });
+      this.recover = 2;
+      this.moveAt = now;
+    } else if (this.recover === 2 && since > 30000) {
+      this.watching = false; // nothing here even after a reload: probably no building data at this spot
+    }
+  }
   private city: CityHandle | null = null;
   private recGroup = new THREE.Group();
   private visuals = new Map<string, RecVisual>();
@@ -147,6 +192,7 @@ export class CityScene {
 
   /* -------------------------------------------------------------- city */
   private loadCity(origin: { lat: number; lng: number; alt?: number | null }) {
+    this.markMove(false);
     if (this.city) {
       this.scene.remove(this.city.object);
       this.city.dispose();
@@ -250,6 +296,7 @@ export class CityScene {
     setOrigin(lat, lng);
     this.groundMap.reset();
     this.maskAnchor = null; // local coordinates changed: the coverage map starts over
+    this.markMove();
     if (this.city?.recenter) this.city.recenter(lat, lng, alt);
     else this.loadCity({ lat, lng, alt });
     // rebuild every recording (and the live route) in the new local frame
@@ -420,6 +467,7 @@ export class CityScene {
     this.controls.autoRotate = false;
     const tg = this.controls.target;
     if (Math.hypot(x - tg.x, z - tg.z) > 1200) {
+      this.markMove();
       // far away: cut straight there, so the tiles of the streets in between are never requested
       // and the destination gets the whole download queue
       const d = new THREE.Vector3(x - tg.x, 0, z - tg.z);
@@ -698,6 +746,7 @@ export class CityScene {
     this.adaptQuality(dt);
     this.city?.update(this.camera, this.controls.target);
     this.updateFillMask();
+    this.watchCity();
     this.composer.render();
   };
 

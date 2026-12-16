@@ -3,6 +3,7 @@ import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { TilesRenderer } from "3d-tiles-renderer";
+import { LRUCache } from "3d-tiles-renderer/core";
 import {
   CesiumIonAuthPlugin,
   GLTFExtensionsPlugin,
@@ -221,6 +222,11 @@ export function combineWithFill(main: CityHandle, first: CityHandle | null): Cit
       main.settle?.();
       fill.settle?.();
     },
+    visibleCount: () => (main.visibleCount?.() ?? 0) + (fillOk ? fill.visibleCount?.() ?? 0 : 0),
+    freeUnused() {
+      main.freeUnused?.();
+      fill.freeUnused?.();
+    },
     failFill() {
       fillOk = false;
       fill.object.visible = false;
@@ -249,6 +255,10 @@ export interface CityHandle {
   failFill?(): void;
   /** (PLATEAU + fill) put a freshly loaded OSM layer in place of a failed one */
   swapFill?(next: CityHandle): void;
+  /** tiles on screen right now (3D Tiles only) */
+  visibleCount?(): number;
+  /** free cached tiles that are no longer needed and retry failed ones (after a long move) */
+  freeUnused?(): void;
   object: THREE.Object3D;
   kind: "tiles" | "procedural";
   label: string;
@@ -316,6 +326,13 @@ export function createTilesCity(
   // moderate budget is enough; tiles left behind are evicted oldest-first.
   // the OSM fill is plain geometry and only matters where PLATEAU has nothing → a smaller budget
   const k = opts.fill ? 0.35 : 1;
+  // every TilesRenderer shares ONE cache by default: the OSM fill's small budget then shrank PLATEAU's
+  // too, and after a long move the cache stayed full of the old place → no new buildings. Own cache each.
+  {
+    const own = new LRUCache();
+    own.unloadPriorityCallback = tiles.lruCache.unloadPriorityCallback; // keep the shared cache's eviction order
+    tiles.lruCache = own;
+  }
   tiles.lruCache.minBytesSize = (phone ? 0.22 : 0.45) * k * 1024 ** 3;
   tiles.lruCache.maxBytesSize = (phone ? 0.32 : 0.65) * k * 1024 ** 3;
   tiles.lruCache.unloadPercent = 0.25;
@@ -417,6 +434,10 @@ export function createTilesCity(
     return true;
   };
 
+  const isIdle = () => {
+    const t = tiles as unknown as { isLoading: boolean; stats: { queued: number; downloading: number; parsing: number } };
+    return rootLoaded && !t.isLoading && t.stats.queued + t.stats.downloading + t.stats.parsing === 0;
+  };
   // the level shown (cur) glides to the measured one (height), so a correction never pops
   let cur = height;
   const setLevel = (h: number) => {
@@ -462,7 +483,10 @@ export function createTilesCity(
     // the street where the user is looking: the finest tiles nearest the view centre, their median base
     // only detailed tiles: the coarse overview tiles that arrive first after a move can be tens of
     // metres off, and levelling on them threw the city out of view
-    const pool = samples.filter((a) => a.size <= 700).sort((a, b) => a.d - b.d).slice(0, 5);
+    let pool = samples.filter((a) => a.size <= 700);
+    // where the dataset's finest tiles are larger, use what is there once loading has settled
+    if (pool.length < 3 && isIdle()) pool = samples;
+    pool = pool.sort((a, b) => a.d - b.d).slice(0, 5);
     if (pool.length < 3) return;
     const mins = pool.map((a) => a.min).sort((a, b) => a - b);
     const ground = mins[Math.floor(mins.length / 2)]; // relative to the CURRENT height
@@ -535,6 +559,12 @@ export function createTilesCity(
       }
     },
     settle,
+    visibleCount: () => tiles.visibleTiles.size,
+    freeUnused() {
+      // after a long move: drop the old place's tiles now, so the new place has the whole budget
+      tiles.lruCache.unloadUnusedContent();
+      tiles.resetFailedTiles();
+    },
     dispose() {
       tiles.dispose();
       draco.dispose();
