@@ -382,6 +382,7 @@ export class CityScene {
     const dir = this.camera.position.clone().sub(this.controls.target).normalize();
     this.flyDist = dist;
     this.flyDir = dir;
+    this.city?.settle?.(); // re-level the ground at the destination as soon as its tiles arrive
   }
   private flyDist = 0;
   private flyDir: THREE.Vector3 | null = null;

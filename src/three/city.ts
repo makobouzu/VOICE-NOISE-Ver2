@@ -98,6 +98,8 @@ export interface CityHandle {
    * re-anchored, so moving across the city never empties the view.
    */
   recenter?(lat: number, lng: number, alt?: number | null): void;
+  /** the view just moved somewhere (fly, GPS, a recording): re-level the ground there now */
+  settle?(): void;
   dispose(): void;
 }
 
@@ -222,8 +224,18 @@ export function createTilesCity(
     return true;
   };
 
+  let burstUntil = 0; // after a move: sample fast and apply at once
+  const lastSettle = { x: 0, z: 0 };
+  const settle = () => {
+    burstUntil = performance.now() + 8000;
+    pending = NaN;
+    lastCal = 0;
+    lastSettle.x = fx.x;
+    lastSettle.z = fx.z;
+  };
+
   const calibrate = () => {
-    const mins: number[] = [];
+    const samples: { min: number; d: number; size: number }[] = [];
     tiles.forEachLoadedModel((scene) => {
       let has = false;
       box.makeEmpty();
@@ -242,23 +254,28 @@ export function createTilesCity(
       box.getSize(size);
       box.getCenter(center);
       if (Math.max(size.x, size.z) > 1500) return; // coarse overview tile
-      if (Math.hypot(center.x - fx.x, center.z - fx.z) > 600) return; // only around what is on screen
-      mins.push(box.min.y);
+      const d = Math.hypot(center.x - fx.x, center.z - fx.z);
+      if (d > 600) return; // only around what is on screen
+      samples.push({ min: box.min.y, d, size: Math.max(size.x, size.z) });
     });
-    if (mins.length < 3) return;
-    mins.sort((a, b) => a - b);
-    const ground = mins[Math.floor(mins.length * 0.15)]; // relative to the CURRENT height
+    // the street where the user is looking: the finest tiles nearest the view centre, their median base
+    const fine = samples.filter((a) => a.size <= 700);
+    const pool = (fine.length >= 3 ? fine : samples).sort((a, b) => a.d - b.d).slice(0, 5);
+    if (pool.length < 3) return;
+    const mins = pool.map((a) => a.min).sort((a, b) => a - b);
+    const ground = mins[Math.floor(mins.length / 2)]; // relative to the CURRENT height
     const target = height + ground; // absolute street level (ellipsoid height)
     if (!Number.isFinite(target) || Math.abs(target - baseHeight) > MAX_DEV) return; // implausible sample
     // big error (first fix, after a jump) → apply now; small drift (finer tiles arrived, sloped area)
     // → apply when it is confirmed by the next sample, so the city doesn't twitch while panning
     const far = Math.abs(target - baseHeight) > SURE_DEV; // e.g. city → mountains: plausible, but check twice
-    const big = (Math.abs(ground) > 4 || !calibrated) && !far;
-    if (Math.abs(ground) > 0.8 && (big || Math.abs(pending - target) < 1.5)) {
+    const burst = performance.now() < burstUntil;
+    const big = (Math.abs(ground) > 4 || !calibrated || burst) && !far;
+    if (Math.abs(ground) > (burst ? 0.4 : 0.8) && (big || Math.abs(pending - target) < 1.5)) {
       height = target;
       reorient.transformLatLonHeightToOrigin(lat, lon, height);
       tiles.group.updateMatrixWorld(true);
-      if (!calibrated || Math.abs(ground) > 4) console.info(`[city] ground level ${height.toFixed(1)} m (ellipsoid), corrected ${ground.toFixed(1)} m`);
+      if (!calibrated || Math.abs(ground) > 2) console.info(`[city] ground level ${height.toFixed(1)} m (ellipsoid), corrected ${ground.toFixed(1)} m`);
       calibrated = true;
       pending = NaN;
     } else {
@@ -291,8 +308,7 @@ export function createTilesCity(
       baseHeight = height;
       fx.x = 0;
       fx.z = 0;
-      pending = NaN;
-      lastCal = 0;
+      settle();
       reorient.transformLatLonHeightToOrigin(lat, lon, height);
       tiles.group.updateMatrixWorld(true);
     },
@@ -302,15 +318,19 @@ export function createTilesCity(
       tiles.update();
       const now = performance.now();
       // keep levelling the ground where the user looks: fast at first, then every 2 s
-      if (now - lastCal > (calibrated ? 2000 : 700)) {
+      if (focus) {
+        fx.x = focus.x;
+        fx.z = focus.z;
+        // the view travelled (pan, fly, follow-me): treat it as a move
+        if (Math.hypot(fx.x - lastSettle.x, fx.z - lastSettle.z) > 250) settle();
+      }
+      const burst = now < burstUntil;
+      if (now - lastCal > (burst ? 500 : calibrated ? 2000 : 700)) {
         lastCal = now;
-        if (focus) {
-          fx.x = focus.x;
-          fx.z = focus.z;
-        }
         calibrate();
       }
     },
+    settle,
     dispose() {
       tiles.dispose();
       draco.dispose();
