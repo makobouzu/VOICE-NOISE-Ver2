@@ -273,9 +273,9 @@ git push -u origin main
 ```
 mic（48kHz・ブラウザ標準のNS/AGC/ECは無効）
  └─ RNNoise（10msごと）
-      VOICE: 除去後 × 声ゲート（判定 ≥0.6、250ms保持）
+      VOICE: 除去後 × 声ゲート（判定 ≥0.8 が20ms連続で開く、200ms保持）
       NOISE: (入力 − 除去後) × (1 − 0.9×声ゲート)
-        ├─ 返し: VOICE=4方向に回るHRTF+残響 / NOISE=そのまま → RETURN(ON/OFF) → イヤホン
+        ├─ 返し: エフェクトなし（録音される音そのまま）→ RETURN(ON/OFF) → イヤホン。音源を開いている間は自動で無音
         ├─ 録音: MediaRecorder（Opus 64kbps）→ Firebase Storage
         └─ 画面: VOICE=波紋 / NOISE=グリッチ の強さ
 ```
@@ -423,3 +423,10 @@ LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
    ```
    CLIが使えない場合は、`firebase/firestore.rules` と `firebase/storage.rules` の中身をコンソールの「ルール」タブに貼って「公開」
 4. Vercel で再デプロイ（ローカルは `yarn dev` を再起動）→ `/admin` を開いてID・パスワードを入力
+
+### 再生UIとマイクの返し
+
+- スマホ（幅 760px 未満）では、音源を選ぶと下部の録音パネルが再生パネル（タイトル・波形シークバー・大きな再生ボタン）に切り替わる。モーダルは使わないので地図と経路が隠れない。PCは従来どおり右側のパネル。
+- 音源を開いている間・再生中・録音後の確認中は、マイクの返し（RETURN）を自動で無音にする。閉じると元の設定に戻る。
+- VOICE / NOISE とも、返しと再生にエフェクト（立体音響・残響）はかけない。AIが分離した音をそのまま聴く。
+- 声の判定しきい値は `worklets/rnnoise-processor.ts` の `threshold`（0.8）/ `attackFrames`（2）/ `holdFrames`（20）で調整できる。声が途切れる場合は threshold を 0.7 程度に下げる。

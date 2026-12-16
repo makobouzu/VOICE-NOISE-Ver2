@@ -75,6 +75,7 @@ export default function App() {
 
   const [playing, setPlaying] = useState(false);
   const playingRef = useRef(false);
+  const openRef = useRef(false); // a recording is open (player shown)
   const [progress, setProgress] = useState(0);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const previewUrlRef = useRef<string | null>(null);
@@ -143,7 +144,7 @@ export default function App() {
     live.onStats = (s) => {
       setStats(s);
       peakRef.current = Math.max(peakRef.current, s.outRms);
-      if (!playingRef.current) sceneRef.current?.setLevel(Math.min(1, s.outRms * 7), live.mode);
+      if (!playingRef.current && !openRef.current) sceneRef.current?.setLevel(Math.min(1, s.outRms * 7), live.mode);
     };
     live.onFeedback = () => {
       setMonitor(false);
@@ -170,6 +171,14 @@ export default function App() {
   }, [monitor, flash, embedded]);
 
   useEffect(() => liveRef.current?.setMonitor(monitor), [monitor]);
+
+  // the live mic return is silenced whenever a recording is open / playing / being previewed,
+  // so you never confuse the archive sound with what the mic hears
+  useEffect(() => {
+    openRef.current = !!selectedId;
+    if (selectedId && !playing) sceneRef.current?.setLevel(0, modeRef.current);
+    liveRef.current?.duck(!!selectedId || playing || recState === "review" || recState === "saving");
+  }, [selectedId, playing, recState, micReady]);
 
   // keep the microphone list fresh (e.g. headset plugged in / iPhone came near)
   useEffect(() => {
@@ -290,7 +299,6 @@ export default function App() {
     setProgress(0);
     sceneRef.current?.setPlayProgress(-1);
     sceneRef.current?.setLevel(0, modeRef.current);
-    liveRef.current?.duck(false);
   }, []);
 
   const select = useCallback(
@@ -367,11 +375,9 @@ export default function App() {
           setPlaying(false);
           setProgress(1);
           onProgress?.(1);
-          liveRef.current?.duck(false);
           sceneRef.current?.setLevel(0, modeRef.current);
         };
       }
-      liveRef.current?.duck(true);
       try {
         await p.play(fraction === null ? undefined : fraction * p.duration);
       } catch (e) {
@@ -389,7 +395,6 @@ export default function App() {
     playerRef.current?.pause();
     playingRef.current = false;
     setPlaying(false);
-    liveRef.current?.duck(false);
     sceneRef.current?.setLevel(0, modeRef.current);
   }, []);
 
@@ -741,12 +746,48 @@ export default function App() {
           <button className="play" onClick={togglePlay} disabled={loadingAudio}>
             {loadingAudio ? "LOADING…" : playing ? "❚❚ PAUSE" : progress > 0 && progress < 0.999 ? "▶ RESUME" : "▶ PLAY"}
           </button>
-          {selected.mode === "voice" && <p className="hint">🎧 Headphones recommended — voices orbit around you.</p>}
         </section>
       )}
 
       {/* ---------------- dock */}
-      <section className={`dock ${recState}`}>
+      <section className={`dock ${recState} ${selected && recState === "idle" ? "hasPlayer" : ""}`}>
+        {/* phones: the dock becomes the player while a recording is selected (map stays visible) */}
+        {selected && recState === "idle" && (
+          <div className={`dockPlayer ${selected.mode}`}>
+            <div className="dpHead">
+              <span className="chip" style={{ background: ACCENT_HEX[selected.mode] }}>
+                {selected.mode.toUpperCase()}
+              </span>
+              <b className="dpTitle">{selected.title}</b>
+              <button className="dpClose" onClick={() => select(null)} aria-label="Close player">
+                ×
+              </button>
+            </div>
+            <div className="dpMeta">
+              {fmtDate(selected.createdAt)} · {selected.distance}M
+              {selected.description ? ` · ${selected.description}` : ""}
+            </div>
+            <div className="dpRow">
+              <button
+                className="dpPlay"
+                onClick={togglePlay}
+                disabled={loadingAudio}
+                aria-label={playing ? "Pause" : "Play"}
+                style={{ background: ACCENT_HEX[selected.mode] }}
+              >
+                {loadingAudio ? "…" : playing ? "❚❚" : "▶"}
+              </button>
+              <SeekBar
+                levels={selected.levels}
+                progress={progress}
+                duration={selected.duration}
+                color={ACCENT_HEX[selected.mode]}
+                onSeek={onSeekSelected}
+              />
+            </div>
+            <p className="dpNote">MIC RETURN MUTED WHILE A RECORDING IS OPEN</p>
+          </div>
+        )}
         <div className="live" aria-live="off">
           <Meter label="AI VOICE" value={stats.vad} hot={stats.voice} />
           <Meter

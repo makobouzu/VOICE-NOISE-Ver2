@@ -1,6 +1,5 @@
 import type { Mode } from "@/lib/config";
 import { audioCtx, loadRnnoise } from "./context";
-import { createSurround, type SpatialChain } from "./spatial";
 
 export interface LiveStats {
   /** RNNoise voice probability 0..1 */
@@ -123,7 +122,7 @@ function pickMime(): string {
  *
  *  mic ─► RNNoise worklet (mode: VOICE keeps voice / NOISE keeps residual)
  *           ├─► MediaStreamDestination ─► MediaRecorder   (only while recording)
- *           └─► [VOICE: surround | NOISE: direct] ─► monitorGain ─► duckGain ─► speakers/headphones
+ *           └─► monitorGain ─► duckGain ─► speakers/headphones   (no effects: what you hear = what is recorded)
  *
  * The monitor ("return") lets people hear exactly what will be recorded.
  * A feedback guard mutes it automatically if a speaker→mic howl builds up.
@@ -134,7 +133,6 @@ export class LiveInput {
   private source: MediaStreamAudioSourceNode | null = null;
   private node: AudioWorkletNode | null = null;
   private dest: MediaStreamAudioDestinationNode | null = null;
-  private spatial: SpatialChain | null = null;
   private monitorGain: GainNode | null = null;
   private duckGain: GainNode | null = null;
   private recorder: MediaRecorder | null = null;
@@ -166,7 +164,7 @@ export class LiveInput {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [1],
-      processorOptions: { mode: this.mode, threshold: 0.6, wasmBinary: wasm.slice(0) },
+      processorOptions: { mode: this.mode, threshold: 0.8, wasmBinary: wasm.slice(0) },
     });
     this.node.port.onmessage = (e) => {
       const d = e.data;
@@ -202,31 +200,15 @@ export class LiveInput {
     this.onStats?.(s);
   }
 
-  /** VOICE → surround chain, NOISE → direct */
+  /** monitor = exactly what is being recorded, no effects (natural voice / natural noise) */
   private wireMonitor() {
-    const ctx = audioCtx();
     if (!this.node || !this.monitorGain) return;
     try {
       this.node.disconnect(this.monitorGain);
     } catch {
-      /* not connected */
+      /* not connected yet */
     }
-    if (this.spatial) {
-      try {
-        this.node.disconnect(this.spatial.input);
-      } catch {
-        /* noop */
-      }
-      this.spatial.dispose();
-      this.spatial = null;
-    }
-    if (this.mode === "voice") {
-      this.spatial = createSurround(ctx);
-      this.node.connect(this.spatial.input);
-      this.spatial.output.connect(this.monitorGain);
-    } else {
-      this.node.connect(this.monitorGain);
-    }
+    this.node.connect(this.monitorGain);
   }
 
   /** id of the microphone in use */
@@ -234,7 +216,6 @@ export class LiveInput {
     return this.stream?.getAudioTracks()[0]?.getSettings().deviceId ?? "";
   }
 
-  /** switch to another microphone without interrupting recording */
   /** label of the microphone in use */
   get deviceLabel(): string {
     return this.stream?.getAudioTracks()[0]?.label ?? "";
@@ -256,6 +237,7 @@ export class LiveInput {
     };
   }
 
+  /** switch to another microphone without interrupting recording */
   async setDevice(id: string, remember = true) {
     if (!this.node) return;
     const ctx = audioCtx();
@@ -338,7 +320,6 @@ export class LiveInput {
     } catch {
       /* noop */
     }
-    this.spatial?.dispose();
     this.node = null;
     this.stream = null;
   }

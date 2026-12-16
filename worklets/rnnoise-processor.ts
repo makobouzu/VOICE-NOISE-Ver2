@@ -44,9 +44,11 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
   private outPtr = 0;
 
   private mode: Mode = "voice";
-  private threshold = 0.6;
-  private holdFrames = 25; // keep the voice gate open 250ms after last detection
+  private threshold = 0.8; // RNNoise voice probability needed to count as "human"
+  private holdFrames = 20; // keep the voice gate open 200ms after the last voiced frame (word endings)
+  private attackFrames = 2; // need 2 voiced frames in a row (20ms) to open — ignores clicks / clatter
   private hold = 0;
+  private attack = 0;
   private gate = 0;
 
   private frame = new Float32Array(FRAME);
@@ -71,7 +73,7 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
     super();
     const po = options?.processorOptions ?? {};
     this.mode = po.mode ?? "voice";
-    this.threshold = po.threshold ?? 0.6;
+    this.threshold = po.threshold ?? 0.8;
     createRNNWasmModule({ wasmBinary: po.wasmBinary })
       .then((mod: RnnModule) => {
         if (!this.alive) return;
@@ -117,8 +119,13 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
     const vad = m._rnnoise_process_frame(this.state, this.outPtr, this.inPtr);
     const h = m.HEAPF32;
 
-    if (vad >= this.threshold) this.hold = this.holdFrames;
-    else if (this.hold > 0) this.hold--;
+    if (vad >= this.threshold) {
+      this.attack++;
+      if (this.attack >= this.attackFrames || this.hold > 0) this.hold = this.holdFrames;
+    } else {
+      this.attack = 0;
+      if (this.hold > 0) this.hold--;
+    }
     const voiceOn = this.hold > 0 ? 1 : 0;
     const target = this.mode === "voice" ? voiceOn : 1 - 0.9 * voiceOn;
 

@@ -1,6 +1,5 @@
 import type { Mode } from "@/lib/config";
 import { audioCtx } from "./context";
-import { createSurround, type SpatialChain } from "./spatial";
 import { synthDemo } from "@/lib/demo";
 
 const cache = new Map<string, AudioBuffer>();
@@ -15,7 +14,6 @@ const cache = new Map<string, AudioBuffer>();
 export class Player {
   private mode: Mode = "voice";
   private input: GainNode | null = null;
-  private spatial: SpatialChain | null = null;
   private out: GainNode | null = null;
   analyser: AnalyserNode | null = null;
   private buf = new Float32Array(1024);
@@ -43,13 +41,8 @@ export class Player {
     this.analyser.fftSize = 1024;
     this.out = ctx.createGain();
     this.input.connect(this.analyser);
-    if (mode === "voice") {
-      this.spatial = createSurround(ctx);
-      this.input.connect(this.spatial.input);
-      this.spatial.output.connect(this.out);
-    } else {
-      this.input.connect(this.out);
-    }
+    // played back as recorded — no effects
+    this.input.connect(this.out);
     this.out.connect(ctx.destination);
   }
 
@@ -194,8 +187,6 @@ export class Player {
     } catch {
       /* noop */
     }
-    this.spatial?.dispose();
-    this.spatial = null;
     this.el = null;
     this.elSrc = null;
     this.buffer = null;
