@@ -4,7 +4,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import type { Mode } from "@/lib/config";
+import { CITY_SOURCE, type Mode } from "@/lib/config";
 import { distanceM, getOrigin, setOrigin, toLocal } from "@/lib/geo";
 import type { PathPoint, Recording } from "@/lib/recordings";
 import {
@@ -14,6 +14,7 @@ import {
   createTilesCity,
   type CityHandle,
 } from "./city";
+import { GroundMap } from "./groundmap";
 import { Heatmap } from "./heatmap";
 import { SignalShader } from "./post";
 import { buildRecVisual, disposeVisual, lineMaterials, type RecVisual } from "./recordings";
@@ -52,6 +53,7 @@ export class CityScene {
   private live: RecVisual | null = null;
   private playhead: THREE.Mesh;
   private you: THREE.Group;
+  private groundMap = new GroundMap();
   private lastList: Recording[] = [];
 
   private modeTarget = 0;
@@ -100,6 +102,7 @@ export class CityScene {
     this.scene.background = COLORS.voiceBg.clone();
 
     this.scene.add(createGround());
+    this.scene.add(this.groundMap.object);
     this.scene.add(this.heatmap.object);
     this.scene.add(this.recGroup);
 
@@ -149,11 +152,30 @@ export class CityScene {
       this.city = createProceduralCity(this.buildingMat);
       this.scene.add(this.city.object);
     };
+    const loadTiles = (worldAsset: boolean): CityHandle | null =>
+      createTilesCity(
+        origin,
+        this.renderer,
+        this.camera,
+        this.buildingMat,
+        (err) => {
+          if (this.city && this.city.kind === "tiles" && !worldAsset && CITY_SOURCE === "cesium") {
+            // Japan 3D Buildings unavailable → try Cesium OSM Buildings (worldwide) before giving up
+            console.warn("[city] Japan 3D Buildings failed, trying OSM Buildings", err);
+            this.scene.remove(this.city.object);
+            this.city.dispose();
+            this.city = loadTiles(true);
+            if (this.city) this.scene.add(this.city.object);
+            else fallback();
+            return;
+          }
+          console.warn("[city] tileset failed, using procedural city", err);
+          fallback();
+        },
+        { worldAsset },
+      );
     try {
-      this.city = createTilesCity(origin, this.renderer, this.camera, this.buildingMat, (err) => {
-        console.warn("[city] tileset failed, using procedural city", err);
-        fallback();
-      });
+      this.city = loadTiles(false);
     } catch (e) {
       console.warn(e);
       this.city = null;
@@ -169,6 +191,7 @@ export class CityScene {
     const o = getOrigin();
     if (distanceM(o, { lat, lng }) < 30 && this.city) return;
     setOrigin(lat, lng);
+    this.groundMap.reset();
     this.loadCity({ lat, lng, alt });
     // rebuild every recording in the new local frame
     for (const v of this.visuals.values()) {
@@ -206,6 +229,7 @@ export class CityScene {
 
   setMode(mode: Mode) {
     this.modeTarget = mode === "noise" ? 1 : 0;
+    this.groundMap.setMode(mode);
   }
 
   setFilter(f: Filter) {
@@ -457,10 +481,14 @@ export class CityScene {
       ring.scale.setScalar(4 + k * 26);
       ((ring as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - k);
       const c = m > 0.5 ? 0xffffff : 0x0b0b0c;
-      this.you.children.forEach((o) => ((o as THREE.Mesh).material as THREE.MeshBasicMaterial).color.setHex(c));
+      this.you.children.forEach((o) => {
+        const mat = (o as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        if (mat.isMeshBasicMaterial) mat.color.setHex(c);
+      });
     }
 
     this.controls.update();
+    this.groundMap.update(this.controls.target);
     this.heatmap.update(dt);
     this.city?.update(this.camera);
     this.composer.render();

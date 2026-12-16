@@ -12,7 +12,7 @@ const SPOTS = 20;
  */
 export class Heatmap {
   object: THREE.LineSegments;
-  private spots: THREE.Vector4[] = [];
+  readonly spots: THREE.Vector4[] = [];
   private walkers: { x: number; z: number; vx: number; vz: number; r: number; w: number }[] = [];
   private recSpots: { x: number; z: number }[] = [];
 

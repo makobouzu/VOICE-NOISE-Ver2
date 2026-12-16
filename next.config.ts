@@ -14,6 +14,7 @@ const allowList = origins.length ? `(self ${origins.map((o) => `"${o}"`).join(" 
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  devIndicators: false, // hide the Next.js badge (bottom-left) during `yarn dev`
   transpilePackages: ["3d-tiles-renderer"],
   async headers() {
     return [

@@ -14,8 +14,10 @@
   "dependencies": {
     "3d-tiles-renderer": "^0.5.5",
     "@jitsi/rnnoise-wasm": "^0.2.1",
+    "@mapbox/vector-tile": "^3.0.0",
     "firebase": "^12.19.0",
     "next": "16",
+    "pbf": "^5.2.1",
     "react": "19",
     "react-dom": "19",
     "three": "^0.187.0"

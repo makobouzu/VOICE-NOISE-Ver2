@@ -103,12 +103,13 @@ export function createTilesCity(
   camera: THREE.PerspectiveCamera,
   material: THREE.Material,
   onFail: (err: unknown) => void,
+  opts: { worldAsset?: boolean } = {},
 ): CityHandle | null {
   if (CITY_SOURCE === "procedural") return null;
   const useIon = CITY_SOURCE === "cesium" && !!CESIUM_ION_TOKEN;
   if (!useIon && !PLATEAU_TILESET_URL) return null;
 
-  const japan = inJapan(origin.lat, origin.lng);
+  const japan = inJapan(origin.lat, origin.lng) && !opts.worldAsset;
   const assetId = japan ? CESIUM_ASSET_JAPAN : CESIUM_ASSET_WORLD;
   const tiles = useIon ? new TilesRenderer() : new TilesRenderer(PLATEAU_TILESET_URL);
   if (useIon) tiles.registerPlugin(new CesiumIonAuthPlugin({ apiToken: CESIUM_ION_TOKEN, assetId, autoRefreshToken: true }));
@@ -263,6 +264,7 @@ export function mulberry32(a: number) {
 
 /* ---------------------------------------------------------------- */
 
+/** Ground plane: a faint survey grid (real roads / rails / water come from GroundMap). */
 export function createGround() {
   const geo = new THREE.PlaneGeometry(14000, 14000).rotateX(-Math.PI / 2);
   const mat = new THREE.ShaderMaterial({
@@ -273,19 +275,14 @@ export function createGround() {
       varying vec3 vWorld;
       void main(){ vec4 w = modelMatrix * vec4(position,1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
     fragmentShader: /* glsl */ `
-      uniform float uMode; uniform float uTime;
+      uniform float uMode;
       varying vec3 vWorld;
       ${GLSL_FOG}
       float grid(vec2 p, float s, float w){ vec2 g = abs(fract(p / s - 0.5) - 0.5) * s; vec2 f = fwidth(p) * w; vec2 l = 1.0 - smoothstep(vec2(0.0), f, g); return max(l.x, l.y); }
       void main(){
         vec2 p = vWorld.xz;
-        float minor = grid(p, 20.0, 1.0);
-        float major = grid(p, 200.0, 1.6);
-        float r = length(p);
-        float ring = 1.0 - smoothstep(0.0, fwidth(r) * 1.5, abs(mod(r - uTime * 30.0, 400.0) - 200.0) - 199.0);
-        vec3 ink = mix(vec3(0.0), vec3(0.55, 0.7, 1.0), uMode);
-        float a = minor * 0.07 + major * 0.22 + ring * 0.08;
-        a *= fogAlpha(vWorld);
+        vec3 ink = mix(vec3(0.0), vec3(0.55, 0.62, 0.75), uMode);
+        float a = (grid(p, 50.0, 1.0) * 0.05 + grid(p, 500.0, 1.4) * 0.12) * fogAlpha(vWorld);
         gl_FragColor = vec4(ink, a);
       }`,
   });

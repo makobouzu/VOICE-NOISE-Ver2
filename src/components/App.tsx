@@ -43,11 +43,16 @@ export default function App() {
   const playerRef = useRef<Player | null>(null);
   const levelsRef = useRef<number[]>([]);
   const peakRef = useRef(0);
-  const modeRef = useRef<Mode>("voice");
+  // no fixed default: every visit starts in VOICE or NOISE at random
+  const [initialMode] = useState<Mode>(() => {
+    const m = (window as unknown as { __vnMode?: Mode }).__vnMode;
+    return m === "voice" || m === "noise" ? m : Math.random() < 0.5 ? "voice" : "noise";
+  });
+  const modeRef = useRef<Mode>(initialMode);
   const wakeRef = useRef<{ release(): Promise<void> } | null>(null);
 
   const [entered, setEntered] = useState(false);
-  const [mode, setMode] = useState<Mode>("voice");
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [filter, setFilter] = useState<Filter>("all");
   const [recs, setRecs] = useState<Recording[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -706,6 +711,22 @@ export default function App() {
             </select>
           </label>
         )}
+        <div className="modeSwitch" role="radiogroup" aria-label="Recording mode">
+          {(["voice", "noise"] as Mode[]).map((m) => (
+            <button
+              key={m}
+              role="radio"
+              aria-checked={mode === m}
+              className={`${m} ${mode === m ? "on" : ""}`}
+              disabled={busy}
+              onClick={() => setMode(m)}
+            >
+              <b className={`pin ${m}`} />
+              {m.toUpperCase()}
+              <small>{m === "voice" ? "human voices only" : "everything else"}</small>
+            </button>
+          ))}
+        </div>
         <div className="dockRow">
           <button
             className={`returnBtn ${monitor ? "on" : ""}`}
@@ -806,6 +827,10 @@ export default function App() {
               voice <span>|</span> noise
             </h1>
             <p className="lead">{LEAD}</p>
+            <p className="modeNote">
+              You enter as <b className={mode}>{mode.toUpperCase()}</b> this time — switch between VOICE and NOISE anytime
+              at the bottom of the screen.
+            </p>
             <p>
               Noise-cancelling AI splits the city in two: what it decides is a human voice, and everything else. This
               archive records both halves — separately.
@@ -816,8 +841,9 @@ export default function App() {
                 <p key={i}>{t}</p>
               ))}
               <p className="credits">
-                CREDITS — 3D city model: PLATEAU (MLIT) via Cesium ion Japan 3D Buildings · outside Japan: © OpenStreetMap
-                contributors · AI filter: RNNoise (Xiph.Org)
+                CREDITS — 3D city model: 3D都市モデル（国土交通省 PLATEAU）を加工して作成 / Cesium ion Japan 3D Buildings ·
+                roads, railways, water: 出典 国土地理院ベクトルタイル (GSI Japan) · outside Japan: © OpenStreetMap contributors · AI
+                filter: RNNoise (Xiph.Org)
               </p>
             </details>
             <ol>
@@ -852,9 +878,6 @@ export default function App() {
 
       {toast && <div className="toast">{toast}</div>}
 
-      <footer className="credit">
-        {hud?.attribution ? `${hud.attribution} · ` : ""}AI FILTER: RNNOISE
-      </footer>
     </main>
   );
 }

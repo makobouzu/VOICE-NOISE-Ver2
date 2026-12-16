@@ -61,7 +61,16 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${display.variable} ${mono.variable}`}>
-      <body data-mode="voice">{children}</body>
+      <body suppressHydrationWarning>
+        {/* pick VOICE or NOISE at random before first paint (no fixed default, no colour flash) */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "(function(){var m=Math.random()<0.5?'voice':'noise';document.body.dataset.mode=m;window.__vnMode=m;})();",
+          }}
+        />
+        {children}
+      </body>
     </html>
   );
 }

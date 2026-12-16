@@ -1,10 +1,15 @@
 import * as THREE from "three";
 
 /**
- * Single full-screen pass:
- *  VOICE: concentric ripple distortion from screen centre, driven by voice level
- *  NOISE: slice displacement, block tearing, RGB split, scanlines, grain, block inversion
- *         driven by noise level
+ * Single full-screen pass.
+ *  VOICE: concentric ripple distortion from the screen centre, driven by voice level
+ *  NOISE: signal-breakup glitch driven by noise level — horizontal only, like a
+ *         corrupted video line signal (no square blocks):
+ *    - line tearing: thin horizontal bands slide sideways
+ *    - smear: inside some torn bands pixels are stretched horizontally (pixel-sort look)
+ *    - chromatic split that grows with the level, stronger inside torn bands
+ *    - sync slip: rare whole-frame vertical jump
+ *    - dropout lines: 1–2px bright scan lines, plus fine grain
  */
 export const SignalShader = {
   uniforms: {
@@ -23,7 +28,8 @@ export const SignalShader = {
     float h(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
     void main(){
       vec2 uv = vUv;
-      float a = uGlitch;
+      float a = clamp(uGlitch, 0.0, 1.0);
+      float torn = 0.0;
 
       if (uRipple > 0.001) {
         vec2 c = uv - 0.5; c.x *= uRes.x / uRes.y;
@@ -33,25 +39,42 @@ export const SignalShader = {
       }
 
       if (a > 0.001) {
-        float t = floor(uTime * 15.0);
-        float rows = mix(10.0, 70.0, h(vec2(t, 1.7)));
-        float row = floor(uv.y * rows);
-        if (h(vec2(row, t)) < a * 0.7) uv.x += (h(vec2(row, t + 3.1)) - 0.5) * a * 0.3;
-        vec2 blk = floor(uv * vec2(14.0, 8.0));
-        if (h(blk + t) < a * 0.18) uv = fract(uv + vec2(h(blk + 1.3) - 0.5, (h(blk + 2.7) - 0.5) * 0.2) * 0.15);
+        float t = floor(uTime * 20.0);
+        // sync slip (rare)
+        if (h(vec2(t, 3.7)) < a * 0.12) uv.y = fract(uv.y + (h(vec2(t, 4.1)) - 0.5) * 0.05 * a);
+
+        // line tearing: two band scales layered
+        for (int k = 0; k < 2; k++) {
+          float fk = float(k);
+          float bandH = mix(0.003, 0.045, h(vec2(t, 9.0 + fk)));
+          float band = floor(uv.y / bandH);
+          float r = h(vec2(band, t + fk * 17.0));
+          if (r < a * (0.35 - fk * 0.12)) {
+            torn = 1.0;
+            uv.x += (h(vec2(band, t + 1.0 + fk)) - 0.5) * a * (0.22 - fk * 0.1);
+            // smear: stretch pixels horizontally, only inside thin bands (keeps it line-like, never blocky)
+            if (r < a * 0.12 && bandH < 0.012) {
+              float q = mix(70.0, 280.0, h(vec2(band, t + 2.0)));
+              uv.x = (floor(uv.x * q) + 0.5) / q;
+            }
+          }
+        }
       }
 
-      float split = a * 0.018 + uRipple * 0.0025;
+      float split = (a * 0.006 + uRipple * 0.0025) + torn * a * 0.02;
       vec3 col;
-      col.r = texture2D(tDiffuse, uv + vec2(split, 0.0)).r;
+      col.r = texture2D(tDiffuse, vec2(uv.x + split, uv.y)).r;
       col.g = texture2D(tDiffuse, uv).g;
-      col.b = texture2D(tDiffuse, uv - vec2(split, 0.0)).b;
+      col.b = texture2D(tDiffuse, vec2(uv.x - split, uv.y)).b;
 
       if (a > 0.001) {
-        col *= 1.0 - a * 0.3 * step(0.5, fract(vUv.y * uRes.y * 0.5));
-        col += (h(vUv * uRes + fract(uTime) * 100.0) - 0.5) * a * 0.35;
-        vec2 b2 = floor(vUv * vec2(26.0, 15.0));
-        if (h(b2 + floor(uTime * 22.0)) < a * 0.05) col = 1.0 - col;
+        float t = floor(uTime * 30.0);
+        float line = floor(vUv.y * uRes.y / 2.0);
+        // dropout scan lines
+        if (h(vec2(line, t)) < a * 0.012) col = mix(col, vec3(1.0), 0.55);
+        // faint interlace + grain
+        col *= 1.0 - a * 0.12 * step(0.5, fract(vUv.y * uRes.y * 0.5));
+        col += (h(vUv * uRes + fract(uTime) * 91.0) - 0.5) * a * 0.12;
       }
       gl_FragColor = vec4(col, 1.0);
     }`,
