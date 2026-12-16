@@ -81,6 +81,7 @@ export default function App() {
   const [hud, setHud] = useState<SceneStats | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [following, setFollowing] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [embedded, setEmbedded] = useState(false);
   const [isDemo] = useState(() => typeof location !== "undefined" && new URLSearchParams(location.search).has("demo"));
   useEffect(() => {
@@ -620,15 +621,6 @@ export default function App() {
       </header>
 
       <div className="toolbar">
-        <nav className="seg" aria-label="Filter pins">
-        {(["all", "voice", "noise"] as Filter[]).map((f) => (
-          <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
-            {f !== "all" && <b className={`pin ${f}`} />}
-            {f.toUpperCase()}
-            <i>{counts[f]}</i>
-          </button>
-        ))}
-        </nav>
         <div className="topActions">
           {embedded && (
             <a className="iconBtn" href={typeof window !== "undefined" ? window.location.href : "/"} target="_blank" rel="noopener" aria-label="Open full screen" title="Open full screen">
@@ -653,13 +645,12 @@ export default function App() {
           <button
             className={`iconBtn ${sheet === "list" ? "on" : ""}`}
             onClick={() => setSheet((v) => (v === "list" ? "none" : "list"))}
-            aria-label="Archive list"
-            title="Archive"
+            aria-label="Menu"
+            title="Menu"
           >
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden>
               <path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" strokeWidth="1.6" />
             </svg>
-            <i>{counts.all}</i>
           </button>
         </div>
       </div>
@@ -680,11 +671,31 @@ export default function App() {
       {sheet === "list" && (
         <section className="sheet list">
           <header>
-            <h3>ARCHIVE · {filter.toUpperCase()}</h3>
+            <h3>MENU</h3>
             <button className="close" onClick={() => setSheet("none")} aria-label="Close">
               ×
             </button>
           </header>
+          <button
+            className="menuAbout"
+            onClick={() => {
+              setSheet("none");
+              setShowAbout(true);
+            }}
+          >
+            <span>ABOUT THE WORK</span>
+            <i>→</i>
+          </button>
+          <h4 className="menuLabel">ARCHIVE — show on map</h4>
+          <nav className="seg menuFilter" aria-label="Filter recordings">
+            {(["all", "voice", "noise"] as Filter[]).map((f) => (
+              <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+                {f !== "all" && <b className={`pin ${f}`} />}
+                {f.toUpperCase()}
+                <i>{counts[f]}</i>
+              </button>
+            ))}
+          </nav>
           {!firebaseEnabled && !isDemo && <p className="muted">Firebase not configured — archive is empty.</p>}
           <ul>
             {visibleRecs.map((r) => (
@@ -865,23 +876,53 @@ export default function App() {
       )}
 
       {/* ---------------- intro */}
-      {!entered && (
-        <section className="intro">
+      {(!entered || showAbout) && (
+        <section className={`intro ${entered ? "aboutView" : ""}`}>
+          {entered && (
+            <button className="aboutClose" onClick={() => setShowAbout(false)} aria-label="Back to the map">
+              ×
+            </button>
+          )}
           <div className="introInner">
             <h1>
               voice <span>|</span> noise
             </h1>
             <p className="lead">{LEAD}</p>
+            <ul className="introModes">
+              <li>
+                <b className="pin voice" />
+                <span>
+                  <b>VOICE</b> only what the AI hears as human
+                </span>
+              </li>
+              <li>
+                <b className="pin noise" />
+                <span>
+                  <b>NOISE</b> only what the AI throws away
+                </span>
+              </li>
+            </ul>
+            <p className="introHow">Listen live, walk &amp; record — your route becomes a line. Tap a pin to play.</p>
+            <p className="notice">
+              🎧 Headphones on · uses mic &amp; location · saved recordings are public
+              {embedded && (
+                <>
+                  {" · "}
+                  <a href={typeof window !== "undefined" ? window.location.href : "/"} target="_blank" rel="noopener">
+                    open full screen ↗
+                  </a>
+                </>
+              )}
+            </p>
             <p className="modeNote">
-              You enter as <b className={mode}>{mode.toUpperCase()}</b> this time — switch between VOICE and NOISE anytime
-              at the bottom of the screen.
+              You enter as <b className={mode}>{mode.toUpperCase()}</b> — switch anytime at the bottom.
             </p>
-            <p>
-              Noise-cancelling AI splits the city in two: what it decides is a human voice, and everything else. This
-              archive records both halves — separately.
-            </p>
-            <details className="about">
+            <details className="about" open={entered ? true : undefined}>
               <summary>ABOUT THE WORK</summary>
+              <p>
+                Noise-cancelling AI splits the city in two: what it decides is a human voice, and everything else. This
+                archive records both halves — separately.
+              </p>
               {STATEMENT.map((t, i) => (
                 <p key={i}>{t}</p>
               ))}
@@ -891,29 +932,11 @@ export default function App() {
                 filter: RNNoise (Xiph.Org)
               </p>
             </details>
-            <ol>
-              <li>
-                <b>VOICE</b> keeps only what the filter judges human.
-              </li>
-              <li>
-                <b>NOISE</b> keeps only what the filter discards.
-              </li>
-              <li>You hear the filtered city live. Press record and walk — your route becomes a line.</li>
-              <li>Tap a pin to listen. Everyone&apos;s recordings share one map.</li>
-            </ol>
-            {embedded && (
-              <p className="notice">
-                Embedded view — if the microphone or location is blocked,{" "}
-                <a href={typeof window !== "undefined" ? window.location.href : "/"} target="_blank" rel="noopener">
-                  open full screen ↗
-                </a>
-              </p>
-            )}
-            <p className="notice">
-              🎧 Use headphones — the live return will howl through a phone speaker.
-              <br />
-              Uses your microphone and location. Recordings you save are public.
-            </p>
+            {entered ? (
+              <button className="enter ready" onClick={() => setShowAbout(false)}>
+                <span className="enterLabel">BACK TO THE MAP ⟶</span>
+              </button>
+            ) : (
             <button
               className={`enter ${loadStage === "ready" ? "ready" : "loading"}`}
               onClick={enter}
@@ -929,6 +952,7 @@ export default function App() {
                     : "ENTER ⟶"}
               </span>
             </button>
+            )}
           </div>
         </section>
       )}

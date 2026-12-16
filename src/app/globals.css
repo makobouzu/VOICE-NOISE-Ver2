@@ -81,7 +81,8 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
   position: absolute; z-index: 6; top: calc(var(--sat) + 82px); left: var(--pad); right: var(--pad);
   display: flex; gap: 8px; align-items: stretch;
 }
-.toolbar .seg { flex: 1; min-width: 0; }
+.toolbar { justify-content: flex-end; pointer-events: none; }
+.toolbar > * { pointer-events: auto; }
 .topActions { display: flex; gap: 8px; }
 .iconBtn {
   position: relative; width: 44px; height: 44px; display: grid; place-items: center;
@@ -139,7 +140,7 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
 .modeSwitch button.on small { color: rgba(255, 255, 255, 0.8); }
 .modeSwitch button.on .pin { color: #fff; }
 .modeSwitch button:disabled { cursor: not-allowed; }
-.modeNote { font-size: 12px; color: var(--muted); margin: 0 0 8px; }
+.modeNote { font-size: 11px; color: var(--muted); margin: 0 0 4px; }
 .modeNote b.voice { color: var(--voice); }
 .modeNote b.noise { color: var(--noise); }
 .dockRow { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; }
@@ -185,6 +186,10 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
 .sheet li button.on, .sheet li button:active { background: var(--line); }
 .sheet .t { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet .m { grid-column: 2; color: var(--muted); font-size: 9.5px; }
+.menuAbout { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 46px; padding: 0 12px; border: 1px solid var(--line); letter-spacing: 0.24em; font-size: 10px; margin: 4px 0 14px; }
+.menuAbout i { font-style: normal; color: var(--accent); }
+.menuLabel { margin: 0 0 8px; font-weight: 400; font-size: 9px; letter-spacing: 0.22em; color: var(--muted); }
+.menuFilter { margin-bottom: 8px; }
 .sheet .attr { color: var(--muted); font-size: 9px; margin: 12px 0 0; line-height: 1.6; }
 .muted { color: var(--muted); }
 
@@ -232,8 +237,13 @@ body[data-mode="noise"] .scan { mix-blend-mode: screen; opacity: 0.05; backgroun
 .intro h1 { font-family: var(--font-display); font-weight: 400; font-size: clamp(24px, 7.2vw, 92px); margin: 0 0 20px; line-height: 1; white-space: nowrap; }
 .intro h1 span { color: var(--accent); }
 .intro p { font-size: 13px; line-height: 1.8; letter-spacing: 0.02em; }
-.intro .lead { font-size: 15px; line-height: 1.6; margin: 0 0 6px; }
-.about { margin: 4px 0 14px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 10px 0; }
+.intro .lead { font-size: 15px; line-height: 1.55; margin: 0 0 14px; }
+.introModes { list-style: none; padding: 0; margin: 0 0 10px; display: grid; gap: 8px; }
+.introModes li { display: flex; align-items: center; gap: 10px; font-size: 12px; line-height: 1.4; }
+.introModes li b:not(.pin) { letter-spacing: 0.2em; margin-right: 6px; }
+.intro .introHow { font-size: 12px; line-height: 1.6; margin: 0 0 10px; color: var(--fg); }
+.intro .notice { margin: 0 0 6px; }
+.about { margin: 6px 0 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 10px 0; }
 .about summary { cursor: pointer; letter-spacing: 0.26em; font-size: 10px; color: var(--muted); list-style: none; }
 .about summary::before { content: "+ "; }
 .about[open] summary::before { content: "− "; }
@@ -266,7 +276,7 @@ a.iconBtn { color: inherit; text-decoration: none; }
   body { font-size: 11px; }
   .tagline { font-size: 10px; letter-spacing: 0.22em; }
   .top { right: auto; }
-  .toolbar { top: calc(var(--sat) + 18px); left: auto; width: 440px; }
+  .toolbar { top: calc(var(--sat) + 18px); left: auto; width: auto; }
   .telemetry {
     display: block; position: absolute; left: var(--pad); bottom: 190px; z-index: 4; line-height: 1.9;
     color: var(--muted); font-size: 10px; letter-spacing: 0.16em; pointer-events: none;
@@ -338,3 +348,29 @@ a.iconBtn { color: inherit; text-decoration: none; }
   .admTitle { max-width: none; }
   .admTable audio { width: 100%; }
 }
+
+/* intro: fit one phone screen without scrolling (ABOUT opens into a scroll) */
+@media (max-width: 759px) {
+  /* bottom-aligned, but still scrollable when ABOUT is opened */
+  .intro { display: flex; flex-direction: column; padding-bottom: calc(var(--sab) + 18px); }
+  .introInner { margin-top: auto; }
+  .intro h1 { margin-bottom: 14px; }
+  .intro .lead { font-size: 14px; margin-bottom: 12px; }
+  .intro .enter { margin-top: 14px; }
+  .about { padding: 8px 0; }
+}
+@media (max-width: 759px) and (max-height: 700px) {
+  .intro h1 { font-size: 26px; margin-bottom: 10px; }
+  .intro .lead { font-size: 13px; }
+  .introModes { gap: 5px; }
+  .intro .introHow { display: none; }
+}
+
+/* ABOUT reopened from the menu (after entering) */
+.intro.aboutView { z-index: 25; }
+@media (max-width: 759px) {
+  .intro.aboutView { display: grid; place-items: start stretch; padding-top: calc(var(--sat) + 20px); }
+  .intro.aboutView .introInner { margin-top: 0; }
+}
+.intro.aboutView .modeNote { display: none; }
+.aboutClose { position: fixed; z-index: 26; top: calc(var(--sat) + 10px); right: 12px; width: 44px; height: 44px; font-size: 26px; line-height: 1; background: var(--glass); border: 1px solid var(--line); }

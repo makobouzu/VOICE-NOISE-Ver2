@@ -249,7 +249,7 @@ export class CityScene {
   }
 
   /** move the camera to the user marker */
-  flyToUser(dist = window.innerWidth < 760 ? 640 : 460) {
+  flyToUser(dist = window.innerWidth < 760 ? 360 : 460) {
     if (!this.you.visible) return false;
     this.flyTo(this.you.position.x, this.you.position.z, dist);
     return true;
@@ -294,7 +294,7 @@ export class CityScene {
     this.applyVisibility();
     if (id) {
       const v = this.visuals.get(id);
-      if (v && fly) this.flyTo(v.local[0].x, v.local[0].z, window.innerWidth < 760 ? 560 : 380);
+      if (v && fly) this.flyTo(v.local[0].x, v.local[0].z, window.innerWidth < 760 ? 300 : 380);
     } else {
       this.playhead.visible = false;
     }
@@ -313,8 +313,8 @@ export class CityScene {
         minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
       }
       const extent = Math.max(maxX - minX, maxZ - minZ);
-      const k = window.innerWidth < 760 ? 1.9 : 1.4;
-      this.flyTo((minX + maxX) / 2, (minZ + maxZ) / 2, Math.max(window.innerWidth < 760 ? 420 : 300, extent * k));
+      const k = window.innerWidth < 760 ? 1.45 : 1.4;
+      this.flyTo((minX + maxX) / 2, (minZ + maxZ) / 2, Math.max(window.innerWidth < 760 ? 260 : 300, extent * k));
     }
   }
 
@@ -436,7 +436,7 @@ export class CityScene {
   }
 
   /** place the camera on the user immediately (no fly animation) — used before entering */
-  frameUser(dist = window.innerWidth < 760 ? 640 : 460) {
+  frameUser(dist = window.innerWidth < 760 ? 360 : 460) {
     if (!this.you.visible) return false;
     const d = this.camera.position.clone().sub(this.controls.target);
     const az = THREE.MathUtils.radToDeg(Math.atan2(d.x, d.z));

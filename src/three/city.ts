@@ -19,13 +19,12 @@ import {
   PLATEAU_TILESET_URL,
   inJapan,
 } from "@/lib/config";
-import { GLSL_FOG, GLSL_HASH, U } from "./theme";
+import { GLSL_FOG, U } from "./theme";
 
 /**
  * Buildings = solid, softly lit volumes (no wireframe).
  *  VOICE: white plaster volumes with soft shade and a light ground occlusion
- *  NOISE: near-black volumes, cool height gradient, warm street glow,
- *         facade cells that flicker orange with the live noise level
+ *  NOISE: near-black volumes with a cool height gradient and a faint rim
  * Normals come from screen-space derivatives (3D Tiles often ship without normals).
  * Colours are linear (the output pass converts to sRGB).
  */
@@ -44,9 +43,8 @@ export function createBuildingMaterial() {
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uTime; uniform float uMode; uniform float uLevel;
+      uniform float uTime; uniform float uMode;
       varying vec3 vWorld;
-      ${GLSL_HASH}
       ${GLSL_FOG}
       void main(){
         vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
