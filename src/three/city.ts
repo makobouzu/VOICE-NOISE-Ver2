@@ -50,7 +50,7 @@ export function createBuildingMaterial(opts: { fill?: boolean } = {}) {
     vertexShader: /* glsl */ `
       varying vec3 vWorld;
       #ifdef FILL
-        attribute vec3 aCenter;
+        attribute vec4 aCenter;
         uniform sampler2D uMask; uniform vec2 uMaskCenter; uniform float uMaskSize; uniform float uMaskOn;
         float plateauAt(vec2 xz){
           vec2 uv = vec2((xz.x - uMaskCenter.x) / uMaskSize + 0.5, 0.5 - (xz.y - uMaskCenter.y) / uMaskSize);
@@ -68,7 +68,8 @@ export function createBuildingMaterial(opts: { fill?: boolean } = {}) {
         #ifdef FILL
           // OSM buildings sit on Cesium's world terrain, which differs from Japan's by metres to tens of
           // metres → stand every building on the street level (y = 0), like the PLATEAU buildings
-          vec3 base = (modelMatrix * vec4(aCenter, 1.0)).xyz;
+          if (aCenter.w > 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; } // implausible OSM building
+          vec3 base = (modelMatrix * vec4(aCenter.xyz, 1.0)).xyz;
           w.y -= base.y;
           vWorld = w.xyz;
           if (uMaskOn > 0.5) {
@@ -120,15 +121,29 @@ export function createBuildingMaterial(opts: { fill?: boolean } = {}) {
   });
 }
 
+/** OSM buildings larger than this are data errors (wrong levels/height tags, a merged block): never shown */
+const FILL_MAX_HEIGHT = 250; // m
+const FILL_MAX_SPAN = 350; // m, footprint side
+
 /**
- * Gives every vertex the centre of the building it belongs to (attribute aCenter), so the fill
- * shader can keep or drop whole buildings. Buildings are found as connected pieces of the mesh:
- * vertices at the same position, or in the same triangle, belong together.
+ * Gives every vertex the foot of the building it belongs to (attribute aCenter.xyz: centre of the
+ * footprint at its lowest point, in the mesh's own coordinates) and a flag (aCenter.w = 1: drop it).
+ * All measuring is done in METRES (lin = the mesh's linear part to the world): tiles often store
+ * positions compressed, and grouping in raw units merged whole blocks into one "building".
+ * Buildings are connected pieces: vertices at the same spot (within 5 cm), or in one triangle.
  */
-function computeCenters(g: THREE.BufferGeometry, up: THREE.Vector3) {
+function computeCenters(g: THREE.BufferGeometry, lin: THREE.Matrix3) {
   const pos = g.getAttribute("position");
   if (!pos || g.getAttribute("aCenter")) return;
   const n = pos.count;
+  const e = lin.elements; // column-major
+  const W = new Float32Array(n * 3); // world-oriented metres (no translation)
+  for (let i = 0; i < n; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    W[i * 3] = e[0] * x + e[3] * y + e[6] * z;
+    W[i * 3 + 1] = e[1] * x + e[4] * y + e[7] * z;
+    W[i * 3 + 2] = e[2] * x + e[5] * y + e[8] * z;
+  }
   const parent = new Int32Array(n);
   for (let i = 0; i < n; i++) parent[i] = i;
   const find = (i: number): number => {
@@ -145,7 +160,7 @@ function computeCenters(g: THREE.BufferGeometry, up: THREE.Vector3) {
   };
   const seen = new Map<string, number>();
   for (let i = 0; i < n; i++) {
-    const k = Math.round(pos.getX(i) * 20) + "," + Math.round(pos.getY(i) * 20) + "," + Math.round(pos.getZ(i) * 20);
+    const k = Math.round(W[i * 3] * 20) + "," + Math.round(W[i * 3 + 1] * 20) + "," + Math.round(W[i * 3 + 2] * 20);
     const j = seen.get(k);
     if (j === undefined) seen.set(k, i);
     else join(i, j);
@@ -157,38 +172,34 @@ function computeCenters(g: THREE.BufferGeometry, up: THREE.Vector3) {
     join(a, b);
     join(b, c);
   }
-  // per building: bounding box in the mesh's own axes, and its lowest point along the world's up
-  // (tiles may use Earth-centred axes, so "up" is not simply +y here)
-  const ux = up.x, uy = up.y, uz = up.z;
-  const box = new Map<number, number[]>(); // root → [minX, minY, minZ, maxX, maxY, maxZ, minUp]
+  const box = new Map<number, number[]>(); // root → [minX, minY, minZ, maxX, maxY, maxZ] in world metres
   for (let i = 0; i < n; i++) {
-    const r = find(i), x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), h = x * ux + y * uy + z * uz;
-    const b = box.get(r);
-    if (!b) box.set(r, [x, y, z, x, y, z, h]);
+    const r = find(i), x = W[i * 3], y = W[i * 3 + 1], z = W[i * 3 + 2];
+    const bb = box.get(r);
+    if (!bb) box.set(r, [x, y, z, x, y, z]);
     else {
-      if (x < b[0]) b[0] = x;
-      if (y < b[1]) b[1] = y;
-      if (z < b[2]) b[2] = z;
-      if (x > b[3]) b[3] = x;
-      if (y > b[4]) b[4] = y;
-      if (z > b[5]) b[5] = z;
-      if (h < b[6]) b[6] = h;
+      if (x < bb[0]) bb[0] = x;
+      if (y < bb[1]) bb[1] = y;
+      if (z < bb[2]) bb[2] = z;
+      if (x > bb[3]) bb[3] = x;
+      if (y > bb[4]) bb[4] = y;
+      if (z > bb[5]) bb[5] = z;
     }
   }
+  const inv = lin.clone().invert();
+  const v = new THREE.Vector3();
   const foot = new Map<number, number[]>();
-  for (const [r, b] of box) {
-    const cx = (b[0] + b[3]) / 2, cy = (b[1] + b[4]) / 2, cz = (b[2] + b[5]) / 2;
-    const drop = cx * ux + cy * uy + cz * uz - b[6]; // centre → lowest point, along up
-    foot.set(r, [cx - ux * drop, cy - uy * drop, cz - uz * drop]);
+  for (const [r, bb] of box) {
+    const bad = bb[4] - bb[1] > FILL_MAX_HEIGHT || Math.max(bb[3] - bb[0], bb[5] - bb[2]) > FILL_MAX_SPAN;
+    v.set((bb[0] + bb[3]) / 2, bb[1], (bb[2] + bb[5]) / 2).applyMatrix3(inv); // back to the mesh's own units
+    foot.set(r, [v.x, v.y, v.z, bad ? 1 : 0]);
   }
-  const out = new Float32Array(n * 3);
+  const out = new Float32Array(n * 4);
   for (let i = 0; i < n; i++) {
     const f = foot.get(find(i))!;
-    out[i * 3] = f[0];
-    out[i * 3 + 1] = f[1];
-    out[i * 3 + 2] = f[2];
+    out.set(f, i * 4);
   }
-  g.setAttribute("aCenter", new THREE.BufferAttribute(out, 3));
+  g.setAttribute("aCenter", new THREE.BufferAttribute(out, 4));
 }
 
 /** PLATEAU (Japan 3D Buildings) with Cesium OSM Buildings filling the places PLATEAU doesn't cover */
@@ -361,7 +372,7 @@ export function createTilesCity(
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       if (opts.fill && mesh.geometry) {
-        // the world's up direction in this mesh's own coordinates (rotation only; height changes don't matter)
+        // mesh → world, linear part (rotation and any scale of compressed positions; heights don't matter)
         upM.identity();
         let n: THREE.Object3D | null = mesh;
         while (n && n !== scene) {
@@ -373,8 +384,7 @@ export function createTilesCity(
         upM.premultiply(scene.matrix);
         tiles.group.updateMatrixWorld();
         upM.premultiply(tiles.group.matrixWorld);
-        const up = new THREE.Vector3(0, 1, 0).applyMatrix3(upN.setFromMatrix4(upM).invert()).normalize();
-        computeCenters(mesh.geometry, up);
+        computeCenters(mesh.geometry, upN.setFromMatrix4(upM));
       }
       const old = mesh.material;
       (Array.isArray(old) ? old : [old]).forEach((m) => {

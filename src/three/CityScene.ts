@@ -759,13 +759,14 @@ export class CityScene {
     }
     const phone = window.innerWidth < 760;
     const tg = this.controls.target;
-    const size = phone ? 3600 : 4800;
+    // reaches past the fog from anywhere within 600 m of the anchor (phone fog ≤2.4 km, desktop ≤3 km)
+    const size = phone ? 6000 : 7200;
     // the map stays put in the world and keeps what it has seen; it moves (and starts over) only when
     // the view has gone a quarter of the way to its edge, or the local frame was shifted
-    const reanchor = !this.maskAnchor || Math.hypot(tg.x - this.maskAnchor.x, tg.z - this.maskAnchor.y) > size * 0.25;
+    const reanchor = !this.maskAnchor || Math.hypot(tg.x - this.maskAnchor.x, tg.z - this.maskAnchor.y) > 600;
     if (!reanchor && this.maskFrame++ % 4 !== 0) return;
     if (!this.maskRT) {
-      const n = phone ? 768 : 1024;
+      const n = 1024; // ~6-7 m a pixel
       this.maskRT = new THREE.WebGLRenderTarget(n, n, { depthBuffer: true, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
       FILL_MASK.uMask.value = this.maskRT.texture;
     }
