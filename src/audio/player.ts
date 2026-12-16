@@ -1,6 +1,7 @@
 import type { Mode } from "@/lib/config";
 import { audioCtx } from "./context";
 import { createSurround, type SpatialChain } from "./spatial";
+import { synthDemo } from "@/lib/demo";
 
 const cache = new Map<string, AudioBuffer>();
 
@@ -62,6 +63,11 @@ export class Player {
     const ctx = audioCtx();
     try {
       let b = cache.get(url);
+      if (!b && url.startsWith("demo:")) {
+        const [, m, seed] = url.split(":");
+        b = synthDemo(ctx, m === "noise" ? "noise" : "voice", Math.max(5, durationHint), Number(seed) || 1);
+        cache.set(url, b);
+      }
       if (!b) {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

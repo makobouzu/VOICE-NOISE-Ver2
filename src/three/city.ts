@@ -278,7 +278,7 @@ export function createProceduralCity(material: THREE.Material, edgeMaterial: THR
   return {
     object: group,
     kind: "procedural",
-    label: "SYNTH GRID (NO CITY DATA)",
+    label: "SYNTH GRID",
     attribution: "",
     update() {},
     dispose() {

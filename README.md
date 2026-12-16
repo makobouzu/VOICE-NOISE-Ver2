@@ -39,7 +39,7 @@ AIノイズキャンセリングフィルターが「人の声」と判定した
 
 | 種類 | 用途 | 備考 |
 |---|---|---|
-| Node.js **24 以上** | ビルド・開発 | firebase v13 の要件 |
+| Node.js **20.9 以上**（22 / 24 推奨） | ビルド・開発 | Next.js 16 の要件 |
 | yarn 1.x | パッケージ管理 | `corepack enable` で使える |
 | Git / GitHub アカウント | ソース管理 | |
 | Vercel アカウント | ホスティング | GitHub 連携 |
@@ -52,7 +52,7 @@ AIノイズキャンセリングフィルターが「人の声」と判定した
 ## 2. ローカル環境の準備
 
 ```bash
-node -v                # v24.x 以上であること
+node -v                # v20.9 以上（v22 / v24 推奨）
 corepack enable        # yarn を有効化
 unzip voice-noise.zip && cd voice-noise
 yarn install
@@ -187,7 +187,7 @@ git push -u origin main
 1. https://vercel.com/new → GitHub リポジトリを Import
 2. Framework Preset: **Next.js**（自動）。Build Command / Install Command は既定のまま（`yarn build` / `yarn install`）
 3. **Environment Variables** に `.env.local` と同じ項目を登録（Production / Preview 両方）
-4. Settings → General → **Node.js Version を 24.x**
+4. Settings → General → Node.js Version は **22.x か 24.x**
 5. Deploy
 
 以後は `main` への push で本番、ブランチ/PRごとにプレビューURLが自動で作られます。
@@ -221,7 +221,7 @@ git push -u origin main
 | 現在地が出ない（`GPS BLOCKED`） | ブラウザ/OSの位置情報許可。iOS: 設定 → プライバシー → 位置情報サービス → Safari |
 | 返しが聴こえない | RETURN が OFF／iOS のサイレントモード／マイク許可。ハウリング検知で自動 OFF になった場合は再度 ON |
 | 建物が浮く・沈む | 自動補正が効くまで待つ／`NEXT_PUBLIC_GROUND_HEIGHT` を調整 |
-| ローカルで `yarn` が engine エラー | Node 24 未満。`nvm install 24` 等で更新 |
+| ローカルで `yarn` が engine エラー | Node 20.9 未満。`nvm install 22` 等で更新 |
 | 社内ネットワークでビルドや地図が失敗 | セキュリティプロキシ（Netskope等）で外部接続が遮断されている可能性。情報システム部門に確認 |
 
 ## 12. 仕組み・技術メモ
@@ -334,3 +334,19 @@ URLを共有したときのカードは英語で、次の内容が出ます（`s
 - 確認方法: Xの投稿作成画面にURLを貼る（投稿しなくてもカードのプレビューが出ます）。Facebook の Sharing Debugger、LinkedIn の Post Inspector でも確認可能
 - Xはカードを一定期間キャッシュします。画像や文言を変えても古い表示が残る場合は、URLに `?v=2` などを付けて確認
 - プレビュー環境（Vercel の Preview URL）は Vercel の保護設定によってはクローラーが読めず、カードが出ないことがあります。本番URLで確認してください
+
+## 15. SNS用スクリーンショットの撮影
+
+ダミーの録音データ（`?demo=1`、何も保存されません）を使って、PC 5枚・スマホ 5枚を自動で撮影します。Cesium ion のトークンを設定した状態で撮れば、実際の街並みで撮影できます。
+
+```bash
+yarn build && yarn start                 # 別ターミナルで起動したまま
+node scripts/capture-screens.mjs         # → screenshots/ に保存
+# 公開中のサイトで撮る場合
+BASE_URL=https://<your-app>.vercel.app node scripts/capture-screens.mjs
+# 撮影地点を変える（例: 新宿）
+LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
+```
+- インストール済みの Google Chrome を使います（別のブラウザを使う場合は `CHROME_PATH` で指定）
+- マイク入力はテスト用の信号音です。建物の読み込みが遅い場合は `WAIT_CITY=15000` のように待ち時間を延ばしてください
+- 撮影内容（カメラ位置・どの録音を再生するか）は `scripts/capture-screens.mjs` の中で調整できます

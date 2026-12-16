@@ -74,6 +74,7 @@ export default function App() {
   const [hud, setHud] = useState<SceneStats | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [embedded, setEmbedded] = useState(false);
+  const [isDemo] = useState(() => typeof location !== "undefined" && new URLSearchParams(location.search).has("demo"));
   useEffect(() => {
     try {
       setEmbedded(window.self !== window.top);
@@ -245,6 +246,16 @@ export default function App() {
     if (sceneRef.current) sceneRef.current.onPick = (id) => select(id);
   }, [select]);
 
+  // demo mode: expose a tiny control surface for scripts/capture-screens.mjs
+  useEffect(() => {
+    if (!isDemo) return;
+    (window as unknown as { __vn: unknown }).__vn = {
+      scene: () => sceneRef.current,
+      select,
+      recs: () => recs.map((r) => ({ id: r.id, mode: r.mode, title: r.title })),
+    };
+  }, [isDemo, select, recs]);
+
   /* -------------------------------------------------------- playback */
   /** progress loop while a player is active */
   const runTicker = useCallback((p: Player, recMode: Mode, onProgress?: (f: number) => void) => {
@@ -338,10 +349,6 @@ export default function App() {
   const togglePlay = useCallback(() => {
     if (!selected) return;
     if (playing) return pausePlayback();
-    if (!selected.audioUrl) {
-      sceneRef.current?.showRoute(true);
-      return flash("DEMO ITEM — NO AUDIO");
-    }
     const p = playerRef.current;
     const atEnd = progress >= 0.999;
     void playFrom(
@@ -356,11 +363,6 @@ export default function App() {
   const onSeekSelected = useCallback(
     (f: number, final: boolean) => {
       if (!selected) return;
-      if (!selected.audioUrl) {
-        setProgress(f);
-        scenePlayProgress(f);
-        return;
-      }
       seekTo(selected.audioUrl, selected.mode, selected.duration, f, final, scenePlayProgress);
     },
     [selected, seekTo, scenePlayProgress],
@@ -596,7 +598,7 @@ export default function App() {
         </div>
         <div>{tgt ? `${fmtCoord(tgt.lat, "N", "S")} ${fmtCoord(tgt.lng, "E", "W")}` : ""}</div>
         <div>
-          FPS {hud ? hud.fps.toFixed(0) : "--"} · {gpsLabel}
+          ARCHIVE {counts.all} · {gpsLabel}
         </div>
       </aside>
 
@@ -609,7 +611,7 @@ export default function App() {
               ×
             </button>
           </header>
-          {!firebaseEnabled && <p className="muted">Firebase not configured — archive is empty.</p>}
+          {!firebaseEnabled && !isDemo && <p className="muted">Firebase not configured — archive is empty.</p>}
           <ul>
             {visibleRecs.map((r) => (
               <li key={r.id}>

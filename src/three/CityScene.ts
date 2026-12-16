@@ -77,7 +77,9 @@ export class CityScene {
     const w = container.clientWidth;
     const h = container.clientHeight;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    // `?demo=1&hires` renders at full device pixel ratio (for promo screenshots)
+    const hires = new URLSearchParams(location.search).has("hires");
+    this.renderer.setPixelRatio(hires ? window.devicePixelRatio : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(w, h);
     container.appendChild(this.renderer.domElement);
 
@@ -320,6 +322,38 @@ export class CityScene {
   }
   private flyDist = 0;
   private flyDir: THREE.Vector3 | null = null;
+
+  /** place the camera explicitly (used by the screenshot script) */
+  setView(x: number, z: number, dist: number, azimuthDeg: number, elevationDeg: number) {
+    this.controls.autoRotate = false;
+    this.follow = null;
+    this.flyDir = null;
+    const az = THREE.MathUtils.degToRad(azimuthDeg);
+    const el = THREE.MathUtils.degToRad(elevationDeg);
+    this.controls.target.set(x, 0, z);
+    this.camera.position.set(
+      x + Math.sin(az) * Math.cos(el) * dist,
+      Math.sin(el) * dist,
+      z + Math.cos(az) * Math.cos(el) * dist,
+    );
+    this.controls.update();
+  }
+
+  /** centre / size of a recording's route (for the screenshot script) */
+  routeBounds(id: string) {
+    const v = this.visuals.get(id);
+    if (!v) return null;
+    const xs = v.local.map((p) => p.x);
+    const zs = v.local.map((p) => p.z);
+    const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+    return { x: (x0 + x1) / 2, z: (z0 + z1) / 2, size: Math.max(x1 - x0, z1 - z0) };
+  }
+
+  /** local position of a recording's start (for the screenshot script) */
+  recStart(id: string) {
+    const v = this.visuals.get(id);
+    return v ? { x: v.local[0].x, z: v.local[0].z } : null;
+  }
 
   getTarget() {
     return { x: this.controls.target.x, z: this.controls.target.z };
