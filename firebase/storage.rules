@@ -8,6 +8,7 @@ service firebase.storage {
         && request.auth.uid == uid
         && request.resource.size < 15 * 1024 * 1024
         && request.resource.contentType.matches('audio/.*');
+      // ブラウザからの上書き・削除は不可（音声ファイルは非表示にしても残す）
       allow update, delete: if false;
     }
   }

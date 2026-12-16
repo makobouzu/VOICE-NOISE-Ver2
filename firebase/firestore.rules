@@ -1,6 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
     match /recordings/{id} {
       // 誰でも閲覧可（公開アーカイブ）
       allow read: if true;
@@ -22,9 +23,13 @@ service cloud.firestore {
         && request.resource.data.duration is number
         && request.resource.data.duration <= 610
         && request.resource.data.audioPath.matches('recordings/' + request.auth.uid + '/.*')
-        && request.resource.data.createdAt == request.time;
+        && request.resource.data.createdAt == request.time
+        // 非表示フラグは管理画面（サーバー）からのみ設定できる
+        && !('hidden' in request.resource.data)
+        && !('hiddenAt' in request.resource.data);
 
-      // 編集・削除は管理者（Firebaseコンソール / Admin SDK）のみ
+      // ブラウザからの編集・削除は不可。
+      // 公開/非表示の切り替えは /admin（Basic認証）→ サーバーがサービスアカウントで実行（ルールの対象外）
       allow update, delete: if false;
     }
   }

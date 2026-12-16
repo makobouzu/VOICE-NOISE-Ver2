@@ -23,19 +23,30 @@ export interface MicInfo {
 
 /** microphones that live on ANOTHER device (Mac ↔ iPhone/iPad Continuity) */
 /**
- * Microphones that live on ANOTHER device. On a Mac, Continuity makes a nearby iPhone/iPad
- * show up as an input; its label is often just the phone's name ("Makoto's 15 Pro"),
- * so we cannot rely on the word "iPhone" alone.
+ * Choosing THIS device's microphone.
+ * On a Mac, Continuity makes a nearby iPhone/iPad appear as an input, and macOS may make it
+ * the system default. Its label is often just the phone's name ("Makoto's 15 Pro"), so every
+ * microphone is scored and the most "local" one wins unless the user picked one explicitly.
  */
-const REMOTE_MIC = /iphone|ipad|continuity|連係|’s |'s |の\s*(iphone|ipad)/i;
-/** the device's own microphone */
-const BUILTIN_MIC = /built-?in|internal|内蔵|macbook|imac|mac mini|mac studio|内部マイク/i;
-/** headsets / external mics are connected to THIS device even if their name has "’s" in it */
-const ATTACHED_MIC = /airpods|beats|headset|headphone|earphone|usb|bluetooth|external|外部|ヘッドセット|イヤホン/i;
-const isRemote = (label: string) => REMOTE_MIC.test(label) && !BUILTIN_MIC.test(label) && !ATTACHED_MIC.test(label);
-const MIC_KEY = "vn-mic-v2"; // v2: older saves could hold the pseudo "default" id
+const REMOTE_MIC = /iphone|ipad|continuity|連係|’s |'s |の\s*(iphone|ipad)|\b\d{1,2} pro\b|\bpro max\b/i;
+const BUILTIN_MIC =
+  /built-?in|internal|内蔵|内部マイク|macbook|imac|studio display|display audio|ディスプレイ|realtek|intel|array|マイク配列/i;
+/** headsets / external mics are attached to THIS device even if their name has "’s" in it */
+const ATTACHED_MIC = /airpods|beats|headset|headphone|earphone|usb|bluetooth|external|外部|ヘッドセット|イヤホン|yeti|shure|rode|focusrite|audio interface/i;
+const MIC_KEY = "vn-mic-v3"; // stores {id,label}
 const isPseudo = (id: string) => id === "default" || id === "communications" || id === "";
-const isDesktop = () => !/iphone|ipad|android|mobile/i.test(navigator.userAgent) && !("ontouchend" in document && /mac/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const isDesktop = () =>
+  !/iphone|ipad|android|mobile/i.test(navigator.userAgent) &&
+  !(/mac/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+function score(label: string): number {
+  let sc = 0;
+  if (BUILTIN_MIC.test(label)) sc += 100;
+  if (ATTACHED_MIC.test(label)) sc += 60;
+  if (REMOTE_MIC.test(label) && !BUILTIN_MIC.test(label) && !ATTACHED_MIC.test(label)) sc -= 200;
+  return sc;
+}
+const isRemote = (label: string) => score(label) < 0;
 
 const audioConstraints = (deviceId?: string): MediaStreamConstraints => ({
   audio: {
@@ -56,37 +67,49 @@ export async function listMics(): Promise<MicInfo[]> {
   return (local.length ? local : real).map((d, i) => ({ id: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
 }
 
-function savedMic(): string | undefined {
+function savedMic(): { id: string; label: string } | null {
   try {
-    const v = localStorage.getItem(MIC_KEY);
-    return v && !isPseudo(v) ? v : undefined;
+    const v = JSON.parse(localStorage.getItem(MIC_KEY) ?? "null");
+    return v && typeof v.id === "string" ? v : null;
   } catch {
-    return undefined; // storage blocked (e.g. iframe)
+    return null; // storage blocked (e.g. iframe) or bad JSON
+  }
+}
+function saveMic(m: MicInfo) {
+  try {
+    localStorage.setItem(MIC_KEY, JSON.stringify(m));
+  } catch {
+    /* storage blocked */
   }
 }
 
 /**
  * Open the microphone of THIS device, never the system "default" alias:
- * 1. the mic the user explicitly picked in the MIC menu (remembered per browser)
- * 2. on desktop: the built-in microphone
- * 3. otherwise the first real local microphone
+ * 1. the mic the user picked in the MIC menu (matched by id, then by name — Safari rotates ids)
+ * 2. on desktop: the highest-scoring local mic (built-in > attached headset/USB > others; phones excluded)
+ * 3. on phones/tablets: the device's own default
  */
-async function openLocalMic(): Promise<MediaStream> {
+async function openLocalMic(): Promise<{ stream: MediaStream; picked: MicInfo | null; candidates: MicInfo[] }> {
   // permission first (labels/ids are hidden until granted)
   let stream = await navigator.mediaDevices.getUserMedia(audioConstraints());
   const current = stream.getAudioTracks()[0]?.getSettings().deviceId ?? "";
   const mics = await listMics();
   const saved = savedMic();
-  const pick =
-    (saved && mics.find((m) => m.id === saved)) ||
-    (isDesktop() ? mics.find((m) => BUILTIN_MIC.test(m.label)) : undefined) ||
-    mics.find((m) => m.id === current) ||
-    mics[0];
+  let pick: MicInfo | undefined =
+    (saved && (mics.find((m) => m.id === saved.id) || mics.find((m) => m.label === saved.label))) || undefined;
+  if (!pick && isDesktop()) pick = [...mics].sort((a, b) => score(b.label) - score(a.label))[0];
+  if (!pick) pick = mics.find((m) => m.id === current) ?? mics[0];
   if (pick && pick.id !== current) {
     stream.getTracks().forEach((t) => t.stop());
     stream = await navigator.mediaDevices.getUserMedia(audioConstraints(pick.id));
   }
-  return stream;
+  console.info(
+    "[mic] found:",
+    mics.map((m) => `${m.label} (${score(m.label)})`).join(" | ") || "(none)",
+    "→ using:",
+    stream.getAudioTracks()[0]?.label,
+  );
+  return { stream, picked: pick ?? null, candidates: mics };
 }
 
 function pickMime(): string {
@@ -135,7 +158,9 @@ export class LiveInput {
   async start(monitor: boolean) {
     const ctx = audioCtx();
     const { wasm } = await loadRnnoise();
-    this.stream = await openLocalMic();
+    const opened = await openLocalMic();
+    this.stream = opened.stream;
+    this.watchTrack();
     this.source = ctx.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(ctx, "rnnoise-processor", {
       numberOfInputs: 1,
@@ -210,7 +235,28 @@ export class LiveInput {
   }
 
   /** switch to another microphone without interrupting recording */
-  async setDevice(id: string) {
+  /** label of the microphone in use */
+  get deviceLabel(): string {
+    return this.stream?.getAudioTracks()[0]?.label ?? "";
+  }
+
+  /** if the mic disappears (e.g. the iPhone walks away), fall back to a local one */
+  private watchTrack() {
+    const track = this.stream?.getAudioTracks()[0];
+    if (!track) return;
+    track.onended = async () => {
+      if (!this.node || this.stream?.getAudioTracks()[0] !== track) return;
+      try {
+        const mics = await listMics();
+        const best = [...mics].sort((a, b) => score(b.label) - score(a.label))[0];
+        if (best) await this.setDevice(best.id, false);
+      } catch (e) {
+        console.warn("[mic] could not recover", e);
+      }
+    };
+  }
+
+  async setDevice(id: string, remember = true) {
     if (!this.node) return;
     const ctx = audioCtx();
     const next = await navigator.mediaDevices.getUserMedia(audioConstraints(id));
@@ -224,11 +270,8 @@ export class LiveInput {
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = next;
     this.source = src;
-    try {
-      localStorage.setItem(MIC_KEY, id);
-    } catch {
-      /* storage blocked */
-    }
+    this.watchTrack();
+    if (remember) saveMic({ id, label: next.getAudioTracks()[0]?.label ?? "" });
   }
 
   setMode(mode: Mode) {

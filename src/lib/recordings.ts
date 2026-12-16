@@ -1,6 +1,7 @@
 import {
   addDoc,
   collection,
+  type DocumentData,
   limit,
   onSnapshot,
   orderBy,
@@ -36,6 +37,10 @@ export interface Recording {
   audioPath: string;
   mimeType: string;
   distance: number;
+  /** anonymous uid of the uploader */
+  uid?: string;
+  /** set from /admin: kept in the database but not shown on the public site */
+  hidden?: boolean;
 }
 
 export interface NewRecording {
@@ -89,34 +94,49 @@ export async function saveRecording(r: NewRecording): Promise<string> {
   return docRef.id;
 }
 
-export function subscribeRecordings(cb: (list: Recording[]) => void, onError?: (e: Error) => void) {
+export function docToRecording(id: string, v: DocumentData): Recording | null {
+  if (!Array.isArray(v.path) || v.path.length === 0) return null;
+  return {
+    id,
+    mode: v.mode === "noise" ? "noise" : "voice",
+    title: String(v.title ?? "UNTITLED"),
+    description: String(v.description ?? ""),
+    createdAt: v.createdAt instanceof Timestamp ? v.createdAt.toDate() : new Date(),
+    duration: Number(v.duration ?? 0),
+    path: v.path,
+    levels: Array.isArray(v.levels) ? v.levels : [],
+    audioUrl: String(v.audioUrl ?? ""),
+    audioPath: String(v.audioPath ?? ""),
+    mimeType: String(v.mimeType ?? ""),
+    distance: Number(v.distance ?? 0),
+    uid: v.uid ? String(v.uid) : undefined,
+    hidden: v.hidden === true,
+  };
+}
+
+/**
+ * Live list, newest first. The public site passes includeHidden=false (default) so recordings
+ * hidden from /admin never appear; /admin passes true to manage them.
+ */
+export function subscribeRecordings(
+  cb: (list: Recording[]) => void,
+  onError?: (e: Error) => void,
+  max = 300,
+  includeHidden = false,
+) {
   if (!firebaseEnabled) {
     cb([]);
     return () => {};
   }
   const { db } = fb();
-  const q = query(collection(db, COLLECTION), orderBy("createdAt", "desc"), limit(300));
+  const q = query(collection(db, COLLECTION), orderBy("createdAt", "desc"), limit(max));
   return onSnapshot(
     q,
     (snap) => {
       const list: Recording[] = [];
       snap.forEach((d) => {
-        const v = d.data();
-        if (!Array.isArray(v.path) || v.path.length === 0) return;
-        list.push({
-          id: d.id,
-          mode: v.mode === "noise" ? "noise" : "voice",
-          title: String(v.title ?? "UNTITLED"),
-          description: String(v.description ?? ""),
-          createdAt: v.createdAt instanceof Timestamp ? v.createdAt.toDate() : new Date(),
-          duration: Number(v.duration ?? 0),
-          path: v.path,
-          levels: Array.isArray(v.levels) ? v.levels : [],
-          audioUrl: String(v.audioUrl ?? ""),
-          audioPath: String(v.audioPath ?? ""),
-          mimeType: String(v.mimeType ?? ""),
-          distance: Number(v.distance ?? 0),
-        });
+        const r = docToRecording(d.id, d.data());
+        if (r && (includeHidden || !r.hidden)) list.push(r);
       });
       cb(list);
     },

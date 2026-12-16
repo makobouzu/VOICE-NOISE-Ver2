@@ -275,3 +275,60 @@ a.iconBtn { color: inherit; text-decoration: none; }
   .toast { left: 50%; right: auto; transform: translateX(-50%); top: 50%; max-width: 80vw; }
   .credit { display: block; position: absolute; right: var(--pad); bottom: calc(var(--sab) + 14px); z-index: 4; font-size: 8.5px; letter-spacing: 0.16em; color: var(--muted); max-width: 40vw; text-align: right; }
 }
+
+/* ==========================================================================
+   /admin
+   ========================================================================== */
+.adm { position: fixed; inset: 0; overflow: auto; background: #f4f4f1; color: #0b0b0c; -webkit-user-select: text; user-select: text; }
+.admHead {
+  position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center;
+  padding: 14px 20px; background: rgba(244, 244, 241, 0.92); backdrop-filter: blur(8px); border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+}
+.admHead h1 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 26px; }
+.admHead h1 span { color: var(--voice); }
+.admHead h1 em { font-family: var(--font-ui); font-style: normal; font-size: 10px; letter-spacing: 0.3em; margin-left: 10px; color: rgba(0, 0, 0, 0.5); }
+.admUser { display: flex; gap: 12px; align-items: center; font-size: 11px; }
+.admUser button, .admUser a { border: 1px solid rgba(0, 0, 0, 0.2); padding: 6px 10px; color: inherit; text-decoration: none; }
+.admBody { padding: 18px 20px 60px; font-size: 12px; }
+.admBody code { background: rgba(0, 0, 0, 0.06); padding: 2px 5px; }
+.admPrimary { margin-top: 12px; padding: 12px 18px; background: #0b0b0c; color: #fff; letter-spacing: 0.1em; }
+.admSteps { line-height: 2; padding-left: 18px; }
+.admUid { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+.admUid code { font-size: 13px; padding: 6px 8px; }
+.admUid button { border: 1px solid rgba(0, 0, 0, 0.2); padding: 6px 10px; }
+.admBar { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; margin-bottom: 12px; }
+.admBar .seg { --line: rgba(0, 0, 0, 0.15); --glass: #fff; --fg: #0b0b0c; --bg: #fff; }
+.admSearch { flex: 1; min-width: 200px; font-size: 13px !important; border: 1px solid rgba(0, 0, 0, 0.2) !important; color: #0b0b0c !important; }
+.admHide { padding: 8px 14px; background: #0b0b0c; color: #fff; letter-spacing: 0.06em; }
+.admShow { padding: 8px 14px; border: 1px solid rgba(0, 0, 0, 0.25); letter-spacing: 0.06em; }
+.admToggle { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; font-size: 11px; border: 1px solid rgba(0, 0, 0, 0.2); white-space: nowrap; }
+.admToggle span { width: 26px; height: 14px; border-radius: 7px; background: rgba(0, 0, 0, 0.2); position: relative; }
+.admToggle span::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #fff; transition: left 0.15s; }
+.admToggle.on span { background: #1f9d55; }
+.admToggle.on span::after { left: 14px; }
+.admTable tr.hid td { opacity: 0.45; }
+.admTable tr.hid td:nth-child(2) { opacity: 1; }
+.admMsg { padding: 10px 12px; background: #0b0b0c; color: #fff; margin: 0 0 12px; }
+.admEmpty { color: rgba(0, 0, 0, 0.5); padding: 20px 0; }
+.admTable { width: 100%; border-collapse: collapse; background: #fff; }
+.admTable th { text-align: left; font-weight: 400; font-size: 10px; letter-spacing: 0.16em; color: rgba(0, 0, 0, 0.55); padding: 10px 8px; border-bottom: 1px solid rgba(0, 0, 0, 0.15); white-space: nowrap; }
+.admTable td { padding: 10px 8px; border-bottom: 1px solid rgba(0, 0, 0, 0.08); vertical-align: top; }
+.admTable tr.sel td { background: rgba(214, 32, 63, 0.06); }
+.admTable audio { height: 32px; width: 220px; }
+.admTable a { color: var(--voice); }
+.admTitle { max-width: 360px; }
+.admTitle b { display: block; font-size: 13px; }
+.admTitle span { display: block; color: rgba(0, 0, 0, 0.7); margin-top: 4px; line-height: 1.5; white-space: pre-wrap; }
+.admTitle small { display: block; color: rgba(0, 0, 0, 0.45); margin-top: 4px; font-size: 10px; }
+.admChip { display: inline-block; padding: 3px 7px; color: #fff; font-size: 10px; letter-spacing: 0.16em; }
+.admChip.voice { background: var(--voice); }
+.admChip.noise { background: var(--noise); }
+@media (max-width: 759px) {
+  .admTable thead { display: none; }
+  .admTable, .admTable tbody, .admTable tr, .admTable td { display: block; width: 100%; }
+  .admTable tr { border: 1px solid rgba(0, 0, 0, 0.12); margin-bottom: 10px; padding: 6px 0; }
+  .admTable td { border: 0; padding: 4px 12px; }
+  .admTable td[data-label]:not([data-label=""])::before { content: attr(data-label); display: inline-block; width: 64px; color: rgba(0, 0, 0, 0.45); font-size: 10px; }
+  .admTitle { max-width: none; }
+  .admTable audio { width: 100%; }
+}

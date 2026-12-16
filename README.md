@@ -34,6 +34,8 @@ AIノイズキャンセリングフィルターが「人の声」と判定した
 12. [仕組み・技術メモ](#12-仕組み技術メモ)
 13. [iframe で埋め込む](#13-iframe-で埋め込む)
 14. [X などのシェア表示（OGP）](#14-x-などのシェア表示ogp)
+15. [SNS用スクリーンショットの撮影](#15-sns用スクリーンショットの撮影)
+16. [管理画面（/admin）](#16-管理画面admin)
 
 ---
 
@@ -169,6 +171,8 @@ GPSで取得した現在地を中心に、高さのある建物データを表�
 | `NEXT_PUBLIC_X_HANDLE` | | Xカードに出すアカウント（例 `@your_handle`） |
 | `NEXT_PUBLIC_GSI_VT_URL` | | 地面の道路データのURL（通常は空欄でOK） |
 | `EMBED_ALLOWED_ORIGINS` | 推奨 | iframe 埋め込みを許可するサイト（13章） |
+| `ADMIN_BASIC_USER` / `ADMIN_BASIC_PASSWORD` | 管理画面を使う場合 | `/admin` のBasic認証（16章）。`NEXT_PUBLIC_` は付けない |
+| `FIREBASE_ADMIN_CLIENT_EMAIL` / `FIREBASE_ADMIN_PRIVATE_KEY` | 管理画面で表示を切り替える場合 | サービスアカウント（16章）。`NEXT_PUBLIC_` は付けない |
 
 `.env.local` は Git に入れないでください（`.gitignore` 済み）。
 
@@ -219,7 +223,7 @@ git push -u origin main
 ## 10. 運用
 
 - **公開とプライバシー**: 録音は位置情報付きで誰でも聴けます。通行人の会話など個人が特定できる音声が入りうるため、公開前に投稿ガイドラインと削除の運用を決めてください
-- **削除方法**: Firestore の `recordings/{id}` ドキュメントと、Storage の該当音声（ドキュメントの `audioPath`）をコンソールから削除
+- **非公開にする方法**: 管理画面 `/admin` で非表示に切り替え（16章）。データは残り、公開サイトから即時に消えます
 - **荒らし対策**: Firebase App Check（reCAPTCHA Enterprise）の導入を推奨
 - **費用**: Storage 容量・転送量、Cesium ion のストリーミング量に注意。Firebase は予算アラートを設定
 - **デザインの商用利用**: クライアント業務で使う場合は、考査・オリジナリティチェック等の既存レビューを通してください
@@ -232,7 +236,7 @@ git push -u origin main
 | 保存で `SAVE FAILED: permission-denied` | 匿名ログインが無効／ルール未デプロイ（3-2, 3-5） |
 | 都市が合成の街（SYNTH GRID）になる | トークン・アセット未追加・Allowed URLs 不一致／PLATEAU URL の誤り。ブラウザのコンソールに `[city]` ログ |
 | 現在地が出ない（`GPS BLOCKED`） | ブラウザ/OSの位置情報許可。iOS: 設定 → プライバシー → 位置情報サービス → Safari |
-| MacでiPhoneのマイクが使われる | PCでは本体内蔵マイクを最優先で使い、iPhone/iPad（連係）や「既定」は MIC 一覧から除外しています。それでも違う場合は画面下の `MIC` で選び直す（選択はブラウザに記憶）。iPhone側で 設定 → 一般 → AirPlayと連係 → 連係カメラ をオフにしても防げる |
+| MacでiPhoneのマイクが使われる | PCでは各マイクを名前で採点し、本体内蔵 > つないだヘッドセット/USB > その他 の順で選び、iPhone/iPad（連係）や「既定」は MIC 一覧から除外しています。コンソールに `[mic]` で一覧と選択結果を出します。それでも違う場合は画面下の `MIC` で選び直す（選択はブラウザに記憶）。iPhone側で 設定 → 一般 → AirPlayと連係 → 連係カメラ をオフにしても防げる |
 | 返しが聴こえない | RETURN が OFF／iOS のサイレントモード／マイク許可。ハウリング検知で自動 OFF になった場合は再度 ON |
 | 建物が浮く・沈む | 自動補正が効くまで待つ／`NEXT_PUBLIC_GROUND_HEIGHT` を調整 |
 | ローカルで `yarn` が engine エラー | Node 20.9 未満。`nvm install 22` 等で更新 |
@@ -365,3 +369,42 @@ LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
 - インストール済みの Google Chrome を使います（別のブラウザを使う場合は `CHROME_PATH` で指定）
 - マイク入力はテスト用の信号音です。建物の読み込みが遅い場合は `WAIT_CITY=15000` のように待ち時間を延ばしてください
 - 撮影内容（カメラ位置・どの録音を再生するか）は `scripts/capture-screens.mjs` の中で調整できます
+
+## 16. 管理画面（/admin）
+
+`https://voice-noise.vercel.app/admin` で、すべての録音を一覧（公開状態・日時・モード・タイトル・説明・長さ・距離・地点・試聴）し、**公開サイトに表示するかどうか**を切り替えられます。
+
+- 各行の「表示中 / 非表示」スイッチ、またはチェックしてまとめて「非表示」「再表示」
+- **物理削除はしません。** 非表示にした録音は Firestore のデータも音声ファイルも残り、いつでも再表示できます（ドキュメントに `hidden: true` と `hiddenAt` が付くだけ）
+- 公開サイトの地図・一覧からはリアルタイムで消え／戻ります
+- 「すべて / 表示中 / 非表示」で絞り込み、タイトル・説明・IDで検索できます
+- 検索エンジンには載らない設定です
+
+### しくみ
+- `/admin` とAPI（`/admin/api/visibility`）は **Basic認証**で守られています（`src/proxy.ts`）
+- 切り替えは**サーバー側（Vercel）**で、Firebase の**サービスアカウント**の権限で実行します（`src/lib/serverFirebase.ts`）。ブラウザからは誰も変更できません（セキュリティルールで禁止）
+- 他サイトから API を呼ばせる攻撃（CSRF）を防ぐため、同じサイトからの専用ヘッダー付きリクエストだけを受け付けます
+- 注意: 非表示は「公開サイトに出さない」設定です。データ自体は公開読み取りのままなので、技術的にデータベースを直接読める人には見えます。完全に見えなくしたい場合は、その録音をFirebaseコンソールから削除してください
+
+### 初回設定（1回だけ）
+1. **Basic認証のID・パスワード**を `.env.local` と Vercel の Environment Variables に設定
+   ```
+   ADMIN_BASIC_USER=好きなID
+   ADMIN_BASIC_PASSWORD=推測されにくい長いパスワード
+   ```
+   - **`NEXT_PUBLIC_` は付けない**（付けるとブラウザに漏れます）。両方を設定しないと `/admin` は開けません（503）
+2. **サービスアカウントの鍵**を発行して登録（公開/非表示の書き換えに使います）
+   - Firebaseコンソール → ⚙ プロジェクトの設定 → **サービス アカウント** →「**新しい秘密鍵を生成**」→ JSONファイルがダウンロードされる
+   - JSONの中の `client_email` と `private_key` を、`.env.local` と Vercel の Environment Variables に登録
+     ```
+     FIREBASE_ADMIN_CLIENT_EMAIL=firebase-adminsdk-xxxxx@voice-noise-be477.iam.gserviceaccount.com
+     FIREBASE_ADMIN_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\n....\n-----END PRIVATE KEY-----\n
+     ```
+     `private_key` は JSON に書かれている値（`\n` を含む1行）をそのまま貼れば動きます
+   - **この鍵はプロジェクト全体を操作できる強い権限です。** GitHubに含めない・チャットやメールに貼らない。登録が済んだらダウンロードしたJSONファイルは削除してください。漏れた疑いがあるときは同じ画面で鍵を削除（無効化）し、発行し直します
+3. **セキュリティルールを反映**（ブラウザからの変更・削除を禁止し、`hidden` を投稿時に付けられないようにする内容）
+   ```bash
+   firebase deploy --only firestore:rules,storage
+   ```
+   CLIが使えない場合は、`firebase/firestore.rules` と `firebase/storage.rules` の中身をコンソールの「ルール」タブに貼って「公開」
+4. Vercel で再デプロイ（ローカルは `yarn dev` を再起動）→ `/admin` を開いてID・パスワードを入力
