@@ -91,7 +91,8 @@ export interface CityHandle {
   progress(): number;
   /** true when nothing is queued / downloading / parsing */
   idle(): boolean;
-  update(camera: THREE.Camera): void;
+  /** focus = point on the ground the user is looking at (local x/z); the ground is levelled there */
+  update(camera: THREE.Camera, focus?: { x: number; z: number }): void;
   /**
    * Move the local origin without reloading (3D Tiles only): the already-loaded buildings are
    * re-anchored, so moving across the city never empties the view.
@@ -200,8 +201,9 @@ export function createTilesCity(
   let baseHeight = height; // estimate at this frame origin (GPS altitude or last level) — anchor for sanity limits
   const MAX_DEV = 150; // m: street level can't be further than this from the first estimate
   let lastCal = 0;
-  let stable = 0;
-  let t0 = performance.now();
+  let calibrated = false; // GPS altitude (≈ sea level, not ellipsoid) is only used before the first fix
+  let pending = 0; // a correction is applied only when two consecutive samples agree
+  const fx = { x: 0, z: 0 };
 
   /** world matrix of `o` (a node under tiles.group) computed from local matrices only */
   const worldOf = (o: THREE.Object3D, out: THREE.Matrix4) => {
@@ -239,24 +241,27 @@ export function createTilesCity(
       box.getSize(size);
       box.getCenter(center);
       if (Math.max(size.x, size.z) > 1500) return; // coarse overview tile
-      if (Math.hypot(center.x, center.z) > 700) return; // only near the frame origin
+      if (Math.hypot(center.x - fx.x, center.z - fx.z) > 600) return; // only around what is on screen
       mins.push(box.min.y);
     });
     if (mins.length < 3) return;
     mins.sort((a, b) => a - b);
     const ground = mins[Math.floor(mins.length * 0.15)]; // relative to the CURRENT height
     const target = height + ground; // absolute street level (ellipsoid height)
-    if (!Number.isFinite(target) || Math.abs(target - baseHeight) > MAX_DEV) {
-      stable++; // implausible sample → keep the current level
-      return;
-    }
-    if (Math.abs(ground) > 1.0) {
+    if (!Number.isFinite(target) || Math.abs(target - baseHeight) > MAX_DEV) return; // implausible sample
+    // big error (first fix, after a jump) → apply now; small drift (finer tiles arrived, sloped area)
+    // → apply when it is confirmed by the next sample, so the city doesn't twitch while panning
+    const big = Math.abs(ground) > 4 || !calibrated;
+    if (Math.abs(ground) > 0.8 && (big || Math.abs(pending - target) < 1.5)) {
       height = target;
       reorient.transformLatLonHeightToOrigin(lat, lon, height);
       tiles.group.updateMatrixWorld(true);
-      stable = 0;
+      if (!calibrated || Math.abs(ground) > 4) console.info(`[city] ground level ${height.toFixed(1)} m (ellipsoid), corrected ${ground.toFixed(1)} m`);
+      calibrated = true;
+      pending = NaN;
     } else {
-      stable++;
+      pending = Math.abs(ground) > 0.8 ? target : NaN;
+      if (Math.abs(ground) <= 0.8) calibrated = true;
     }
   };
 
@@ -278,22 +283,29 @@ export function createTilesCity(
     recenter(newLat, newLng, alt) {
       lat = THREE.MathUtils.degToRad(newLat);
       lon = THREE.MathUtils.degToRad(newLng);
-      if (alt != null && Number.isFinite(alt)) height = alt - 1.5;
+      // GPS altitude is above sea level and noisy (Japan: ~30-40 m below the ellipsoid used by the
+      // tiles) → once the ground has been measured, keep the measured level as the starting guess
+      if (!calibrated && alt != null && Number.isFinite(alt)) height = alt - 1.5;
       baseHeight = height;
+      fx.x = 0;
+      fx.z = 0;
+      pending = NaN;
+      lastCal = 0;
       reorient.transformLatLonHeightToOrigin(lat, lon, height);
       tiles.group.updateMatrixWorld(true);
-      // terrain height differs at the new spot → calibrate again
-      stable = 0;
-      lastCal = 0;
-      t0 = performance.now();
     },
-    update(cam) {
+    update(cam, focus) {
       cam.updateMatrixWorld();
       tiles.setResolutionFromRenderer(cam as THREE.PerspectiveCamera, renderer);
       tiles.update();
       const now = performance.now();
-      if (stable < 3 && now - t0 < 40000 && now - lastCal > 1000) {
+      // keep levelling the ground where the user looks: fast at first, then every 2 s
+      if (now - lastCal > (calibrated ? 2000 : 700)) {
         lastCal = now;
+        if (focus) {
+          fx.x = focus.x;
+          fx.z = focus.z;
+        }
         calibrate();
       }
     },

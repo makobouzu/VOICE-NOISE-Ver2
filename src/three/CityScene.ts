@@ -646,7 +646,7 @@ export class CityScene {
     this.groundMap.update(this.controls.target, camDist, U.uFogFar.value);
     this.cullRecordings(t);
     this.adaptQuality(dt);
-    this.city?.update(this.camera);
+    this.city?.update(this.camera, this.controls.target);
     this.composer.render();
   };
 
