@@ -184,30 +184,76 @@ export function createTilesCity(
     if (models === 0) console.warn("[city] no building tiles after 15s — check the network tab for 401/403 on assets.ion.cesium.com");
   }, 15000);
 
-  // --- ground calibration (runs ~1Hz for the first 40s) ---
+  // --- ground calibration ---------------------------------------------------------------
+  // Puts the street level of the buildings at y = 0. Runs ~1 Hz for up to 40 s after start-up or
+  // after the frame moves (a far recording, travel), because terrain height differs per place.
+  //
+  // Measured in ABSOLUTE terms so it can never run away: every building base is converted to its
+  // height in the tileset frame (independent of the current offset), using matrices computed here
+  // instead of the renderer's matrixWorld (which can lag a frame or be frozen for tiles that are not
+  // drawn). An estimate far from the previous one is rejected (bad sample: bridges, basements).
   const box = new THREE.Box3();
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
+  const m = new THREE.Matrix4();
+  const toWorld = new THREE.Matrix4();
+  let baseHeight = height; // estimate at this frame origin (GPS altitude or last level) — anchor for sanity limits
+  const MAX_DEV = 150; // m: street level can't be further than this from the first estimate
   let lastCal = 0;
   let stable = 0;
   let t0 = performance.now();
+
+  /** world matrix of `o` (a node under tiles.group) computed from local matrices only */
+  const worldOf = (o: THREE.Object3D, out: THREE.Matrix4) => {
+    out.identity();
+    let n: THREE.Object3D | null = o;
+    while (n && n !== tiles.group) {
+      if (n.matrixAutoUpdate) n.updateMatrix();
+      out.premultiply(n.matrix);
+      n = n.parent;
+    }
+    if (n !== tiles.group) return false; // not attached (tile not shown)
+    // group transform recomputed from the current reorientation, not from matrixWorld
+    tiles.group.updateMatrix();
+    out.premultiply(tiles.group.matrix);
+    return true;
+  };
+
   const calibrate = () => {
     const mins: number[] = [];
     tiles.forEachLoadedModel((scene) => {
-      box.setFromObject(scene);
-      if (box.isEmpty()) return;
+      let has = false;
+      box.makeEmpty();
+      scene.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry) return;
+        if (!worldOf(mesh, toWorld)) return;
+        const g = mesh.geometry;
+        if (!g.boundingBox) g.computeBoundingBox();
+        m.copy(toWorld);
+        const bb = g.boundingBox!.clone().applyMatrix4(m);
+        box.union(bb);
+        has = true;
+      });
+      if (!has || box.isEmpty()) return;
       box.getSize(size);
       box.getCenter(center);
-      if (Math.max(size.x, size.z) > 1500) return;
-      if (Math.hypot(center.x, center.z) > 700) return;
+      if (Math.max(size.x, size.z) > 1500) return; // coarse overview tile
+      if (Math.hypot(center.x, center.z) > 700) return; // only near the frame origin
       mins.push(box.min.y);
     });
     if (mins.length < 3) return;
     mins.sort((a, b) => a - b);
-    const ground = mins[Math.floor(mins.length * 0.15)];
+    const ground = mins[Math.floor(mins.length * 0.15)]; // relative to the CURRENT height
+    const target = height + ground; // absolute street level (ellipsoid height)
+    if (!Number.isFinite(target) || Math.abs(target - baseHeight) > MAX_DEV) {
+      stable++; // implausible sample → keep the current level
+      return;
+    }
     if (Math.abs(ground) > 1.0) {
-      height += ground;
+      height = target;
       reorient.transformLatLonHeightToOrigin(lat, lon, height);
+      tiles.group.updateMatrixWorld(true);
       stable = 0;
     } else {
       stable++;
@@ -233,7 +279,9 @@ export function createTilesCity(
       lat = THREE.MathUtils.degToRad(newLat);
       lon = THREE.MathUtils.degToRad(newLng);
       if (alt != null && Number.isFinite(alt)) height = alt - 1.5;
+      baseHeight = height;
       reorient.transformLatLonHeightToOrigin(lat, lon, height);
+      tiles.group.updateMatrixWorld(true);
       // terrain height differs at the new spot → calibrate again
       stable = 0;
       lastCal = 0;
