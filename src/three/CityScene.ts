@@ -685,7 +685,7 @@ export class CityScene {
     U.uLevel.value += (lv - U.uLevel.value) * Math.min(1, dt * 12);
     // NOISE: the whole frame turns to static — faint when quiet, thick when loud; tearing only when loud
     const noiseLv = this.levelKind === "noise" ? lv : 0;
-    this.signal.uniforms.uStatic.value = m * (0.12 + noiseLv * 0.8);
+    this.signal.uniforms.uStatic.value = m * (0.35 + noiseLv * 0.65);
     this.signal.uniforms.uTear.value = Math.max(0, noiseLv - 0.35) * 1.4;
     this.signal.uniforms.uRipple.value = this.levelKind === "voice" ? lv : 0;
     this.signal.uniforms.uTime.value = t;
@@ -708,8 +708,10 @@ export class CityScene {
     // instead of drawing a huge area (keeps the GPU / network load small)
     const camDist = this.camera.position.distanceTo(this.controls.target);
     const phone = window.innerWidth < 760;
-    U.uFogNear.value = Math.min(phone ? 700 : 900, 300 + camDist * 0.45);
-    U.uFogFar.value = Math.min(phone ? 2400 : 3000, 1500 + camDist * 0.9);
+    // the fog closes in harder when zoomed out: less city to load and draw (camera.far follows it)
+    // what you look at stays clear; behind it the city sinks into fog sooner the further you zoom out
+    U.uFogNear.value = Math.min(phone ? 1000 : 1200, 150 + camDist * 0.55);
+    U.uFogFar.value = Math.min(phone ? 2200 : 2600, camDist + Math.max(450, 1460 - camDist * 0.55));
     // nothing beyond the fog is drawn — and 3D Tiles only request what is inside the far plane
     this.camera.far = U.uFogFar.value * 1.05;
     this.camera.updateProjectionMatrix();
