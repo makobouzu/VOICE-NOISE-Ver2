@@ -52,6 +52,7 @@ export class CityScene {
   private maskRT: THREE.WebGLRenderTarget | null = null;
   private maskCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 6000);
   private maskFrame = 0;
+  private glitchEnv = 0;
   private maskAnchor: THREE.Vector2 | null = null;
   // long moves: free the old place's tiles, then make sure buildings really appear at the new one
   private moveAt = 0;
@@ -683,10 +684,14 @@ export class CityScene {
     // audio-reactive
     const lv = Math.min(1, this.level);
     U.uLevel.value += (lv - U.uLevel.value) * Math.min(1, dt * 12);
-    // NOISE: the whole frame turns to static — faint when quiet, thick when loud; tearing only when loud
+    // NOISE: the picture glitches ONLY while noise is actually heard (live mic or a NOISE recording);
+    // the room's faint hiss stays under the gate, so a quiet screen stays still
     const noiseLv = this.levelKind === "noise" ? lv : 0;
-    this.signal.uniforms.uStatic.value = m * (0.35 + noiseLv * 0.65);
-    this.signal.uniforms.uTear.value = Math.max(0, noiseLv - 0.35) * 1.4;
+    const gate = THREE.MathUtils.smoothstep(noiseLv, 0.12, 0.85);
+    this.glitchEnv += (gate - this.glitchEnv) * Math.min(1, dt * (gate > this.glitchEnv ? 18 : 3)); // snaps in, fades out
+    if (this.glitchEnv < 0.002) this.glitchEnv = 0;
+    this.signal.uniforms.uStatic.value = m * this.glitchEnv;
+    this.signal.uniforms.uTear.value = m * Math.max(0, this.glitchEnv - 0.45) * 1.8;
     this.signal.uniforms.uRipple.value = this.levelKind === "voice" ? lv : 0;
     this.signal.uniforms.uTime.value = t;
 

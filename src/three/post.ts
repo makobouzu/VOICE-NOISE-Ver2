@@ -6,7 +6,7 @@ import * as THREE from "three";
  *  VOICE  — concentric ripple distortion from the screen centre, driven by voice level.
  *
  *  NOISE  — digital glitch: the picture breaks into thin horizontal strips
- *    uStatic (0..1)  always on in NOISE mode (a few strips when quiet), growing with the noise level
+ *    uStatic (0..1)  only while noise is heard (0 = a clean picture), growing with the noise level
  *      · strips jump sideways, re-cut ~10 times a second
  *      · colour fringes on every edge: cyan to one side, red and yellow to the other
  *      · some strips smear into horizontal streaks of coloured light
@@ -54,14 +54,14 @@ export const SignalShader = {
         float dens = mix(40.0, 220.0, h(vec2(zone, t)));
         float row = floor(vUv.y * dens);
         float rid = row + zone * 1000.0;
-        float hit = step(h(vec2(rid, t)), 0.08 + 0.32 * s + 0.3 * tear);
+        float hit = step(h(vec2(rid, t)), 0.4 * s + 0.3 * tear);
         float dx = hit * (h(vec2(rid, t + 1.0)) - 0.5) * (0.03 + 0.1 * s + 0.12 * tear);
         // the whole frame sways a little, like a signal losing sync
         float sway = (h(vec2(t, 5.0)) - 0.5) * 0.004 * s;
         vec2 p = vec2(uv.x + dx + sway, uv.y);
 
         // colour fringes: cyan one way, red/yellow the other; wider in the strips that jumped
-        float d = 0.002 + 0.004 * s + hit * (0.004 + abs(dx) * 0.25);
+        float d = 0.006 * s + hit * (0.004 + abs(dx) * 0.25);
         col.r = texture2D(tDiffuse, vec2(p.x + d, p.y)).r;
         col.g = texture2D(tDiffuse, vec2(p.x + d * 0.45, p.y)).g;
         col.b = texture2D(tDiffuse, vec2(p.x - d, p.y)).b;
