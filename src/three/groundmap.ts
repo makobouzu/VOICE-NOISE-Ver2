@@ -3,6 +3,7 @@ import { VectorTile, classifyRings } from "@mapbox/vector-tile";
 import * as pbfModule from "pbf";
 import type { Mode } from "@/lib/config";
 import { toLatLng, toLocal } from "@/lib/geo";
+import { inJapan } from "@/lib/config";
 import { GLSL_FOG, U } from "./theme";
 
 /**
@@ -26,7 +27,22 @@ const PbfReaderCtor: PbfCtor =
   ((pbfAny.default as { PbfReader?: PbfCtor })?.PbfReader as PbfCtor) ??
   (pbfAny.default as PbfCtor);
 
-const Z = 16;
+const Z = 16; // GSI (Japan)
+const WORLD_Z = 14; // OpenFreeMap / OpenMapTiles (everywhere else) — z14 holds every street
+/** TileJSON of the worldwide street tiles (OpenFreeMap, built from OpenStreetMap) */
+const WORLD_TILEJSON = process.env.NEXT_PUBLIC_WORLD_VT_TILEJSON || "https://tiles.openfreemap.org/planet";
+let worldTemplate: Promise<string | null> | null = null;
+function worldTiles(): Promise<string | null> {
+  worldTemplate ??= fetch(WORLD_TILEJSON)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j: { tiles?: string[] } | null) => j?.tiles?.[0] ?? null)
+    .catch((e) => {
+      console.warn("[ground] world street tiles unavailable", e);
+      worldTemplate = null; // try again later
+      return null;
+    });
+  return worldTemplate;
+}
 const TEMPLATES = (process.env.NEXT_PUBLIC_GSI_VT_URL
   ? [process.env.NEXT_PUBLIC_GSI_VT_URL]
   : [
@@ -67,16 +83,16 @@ function widthFrom(p: Record<string, unknown>, kind: Kind): number {
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v));
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? NaN));
 
-function lngLat(tx: number, ty: number, px: number, py: number, extent: number) {
-  const n = 2 ** Z;
+function lngLat(tx: number, ty: number, px: number, py: number, extent: number, z = Z) {
+  const n = 2 ** z;
   const lng = ((tx + px / extent) / n) * 360 - 180;
   const k = Math.PI - (2 * Math.PI * (ty + py / extent)) / n;
   const lat = (Math.atan(Math.sinh(k)) * 180) / Math.PI;
   return { lat, lng };
 }
 
-function tileOf(lat: number, lng: number) {
-  const n = 2 ** Z;
+function tileOf(lat: number, lng: number, z = Z) {
+  const n = 2 ** z;
   const x = Math.floor(((lng + 180) / 360) * n);
   const r = (lat * Math.PI) / 180;
   const y = Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n);
@@ -105,6 +121,28 @@ function classifyRail(p: Record<string, unknown>): { kind: Kind; elevated: boole
   return { kind: "rail", elevated: /橋|高架/.test(state) };
 }
 
+
+/* ---- OpenMapTiles schema (OpenFreeMap): transportation / water / waterway ---- */
+
+const OMT_ROAD: Record<string, [Kind, number]> = {
+  motorway: ["roadMajor", 20], trunk: ["roadMajor", 16], primary: ["roadMid", 13], secondary: ["roadMid", 11],
+  tertiary: ["roadMinor", 9], minor: ["roadMinor", 6], service: ["roadMinor", 4], busway: ["roadMinor", 6],
+  raceway: ["roadMinor", 8], track: ["roadMinor", 3],
+};
+function classifyOmt(p: Record<string, unknown>): { kind: Kind; elevated: boolean; width: number } | null {
+  const cls = str(p.class).replace(/_construction$/, "");
+  const brunnel = str(p.brunnel);
+  if (cls === "rail" || cls === "transit") {
+    const sub = str(p.subclass);
+    if (sub === "subway" || brunnel === "tunnel") return { kind: "railUnder", elevated: false, width: 6 };
+    return { kind: "rail", elevated: brunnel === "bridge", width: sub === "tram" ? 4 : 7.5 };
+  }
+  const r = OMT_ROAD[cls];
+  if (!r) return null; // paths, ferries, piers …
+  if (brunnel === "tunnel") return { kind: "roadUnder", elevated: false, width: r[1] };
+  return { kind: r[0], elevated: brunnel === "bridge", width: r[1] };
+}
+const WATERWAY_W: Record<string, number> = { river: 14, canal: 10, stream: 3, ditch: 2, drain: 2 };
 
 /* --------------------------------------------------------------- materials */
 
@@ -289,6 +327,8 @@ function deck(solid: number[], pts: P[], w: number, top: number) {
 
 interface TileEntry {
   key: string;
+  /** gsi = Japan (国土地理院), world = OpenFreeMap everywhere else */
+  src: "gsi" | "world";
   tx: number;
   ty: number;
   /** queued → loading → done | empty (no data) | failed (retried later with back-off) */
@@ -358,12 +398,14 @@ export class GroundMap {
     this.lastCenter = { x: target.x, z: target.z };
     this.lastRadius = radius;
     const ll = toLatLng(target.x, target.z);
-    if (!(ll.lat > 20 && ll.lat < 46.5 && ll.lng > 122 && ll.lng < 154)) return; // Japan only
-    const c = tileOf(ll.lat, ll.lng);
-    const tileM = 40075016 * Math.cos((ll.lat * Math.PI) / 180) / 2 ** Z;
+    // Japan: the GSI street map; anywhere else: OpenFreeMap (OpenStreetMap)
+    const src: TileEntry["src"] = inJapan(ll.lat, ll.lng) ? "gsi" : "world";
+    const z = src === "gsi" ? Z : WORLD_Z;
+    const c = tileOf(ll.lat, ll.lng, z);
+    const tileM = 40075016 * Math.cos((ll.lat * Math.PI) / 180) / 2 ** z;
     const span = Math.ceil(radius / tileM) + 1;
     const centerOf = (tx: number, ty: number) => {
-      const m = lngLat(tx, ty, 0.5, 0.5, 1);
+      const m = lngLat(tx, ty, 0.5, 0.5, 1, z);
       return toLocal(m.lat, m.lng);
     };
     const wanted = new Set<string>();
@@ -374,14 +416,14 @@ export class GroundMap {
         const mid = centerOf(tx, ty);
         const d = Math.hypot(mid.x - target.x, mid.z - target.z);
         if (d > radius + tileM * 0.7) continue;
-        const key = `${tx}/${ty}`;
+        const key = `${src}/${tx}/${ty}`;
         wanted.add(key);
         const t = this.tiles.get(key);
         if (t) {
           t.d = d; // re-prioritise
           if (t.state === "failed" && performance.now() > (t.retryAt ?? 0)) t.state = "queued";
         } else {
-          this.tiles.set(key, { key, tx, ty, state: "queued", group: null, center: mid, d });
+          this.tiles.set(key, { key, src, tx, ty, state: "queued", group: null, center: mid, d });
           this.requested++;
         }
       }
@@ -424,7 +466,7 @@ export class GroundMap {
       entry.state = "loading";
       this.active++;
       const gen = this.generation;
-      this.load(entry.tx, entry.ty)
+      this.load(entry)
         .then((res) => {
           if (gen !== this.generation || this.tiles.get(entry.key) !== entry) {
             if (res && res !== "empty" && res !== "failed") res.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -452,7 +494,9 @@ export class GroundMap {
     }
   }
 
-  private async load(tx: number, ty: number): Promise<THREE.Group | "empty" | "failed"> {
+  private async load(entry: TileEntry): Promise<THREE.Group | "empty" | "failed"> {
+    const { tx, ty } = entry;
+    if (entry.src === "world") return this.loadWorld(tx, ty);
     if (this.template >= TEMPLATES.length) return "empty";
     const url = TEMPLATES[this.template].replace("{z}", String(Z)).replace("{x}", String(tx)).replace("{y}", String(ty));
     let buf: ArrayBuffer;
@@ -475,18 +519,36 @@ export class GroundMap {
     return this.build(tx, ty, new VectorTile(new PbfReaderCtor(new Uint8Array(buf)) as ConstructorParameters<typeof VectorTile>[0]));
   }
 
-  private build(tx: number, ty: number, tile: VectorTile): THREE.Group {
+  private async loadWorld(tx: number, ty: number): Promise<THREE.Group | "empty" | "failed"> {
+    const tpl = await worldTiles();
+    if (!tpl) return "failed";
+    const url = tpl.replace("{z}", String(WORLD_Z)).replace("{x}", String(tx)).replace("{y}", String(ty));
+    try {
+      const res = await fetch(url);
+      if (res.status === 404 || res.status === 204) return "empty";
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      if (!buf.byteLength) return "empty";
+      return this.build(tx, ty, new VectorTile(new PbfReaderCtor(new Uint8Array(buf)) as ConstructorParameters<typeof VectorTile>[0]), "world");
+    } catch (e) {
+      if (++this.failures === 1) console.warn("[ground] world tile failed", url, e);
+      return "failed";
+    }
+  }
+
+  private build(tx: number, ty: number, tile: VectorTile, src: TileEntry["src"] = "gsi"): THREE.Group {
+    const z = src === "gsi" ? Z : WORLD_Z;
     const group = new THREE.Group();
     const surf = newBuf();
     const solid: number[] = [];
     const layer = (names: string[]) => names.map((n) => tile.layers[n]).find(Boolean);
     const toPts = (ring: { x: number; y: number }[], extent: number) =>
       ring.map((pt) => {
-        const ll = lngLat(tx, ty, pt.x, pt.y, extent);
+        const ll = lngLat(tx, ty, pt.x, pt.y, extent, z);
         return toLocal(ll.lat, ll.lng);
       });
 
-    const lines = (names: string[], classify: (p: Record<string, unknown>) => { kind: Kind; elevated: boolean } | null) => {
+    const lines = (names: string[], classify: (p: Record<string, unknown>) => { kind: Kind; elevated: boolean; width?: number } | null) => {
       const l = layer(names);
       if (!l) return;
       for (let i = 0; i < l.length; i++) {
@@ -494,7 +556,7 @@ export class GroundMap {
         if (f.type !== 2) continue;
         const c = classify(f.properties);
         if (!c) continue;
-        const w = widthFrom(f.properties, c.kind);
+        const w = c.width ?? widthFrom(f.properties, c.kind);
         const isRail = c.kind === "rail" || c.kind === "railUnder";
         for (const ring of f.loadGeometry()) {
           const pts = toPts(ring, f.extent);
@@ -507,8 +569,12 @@ export class GroundMap {
         }
       }
     };
-    lines(LAYERS.road, classifyRoad);
-    lines(LAYERS.rail, classifyRail);
+    if (src === "gsi") {
+      lines(LAYERS.road, classifyRoad);
+      lines(LAYERS.rail, classifyRail);
+    } else {
+      lines(["transportation"], classifyOmt);
+    }
 
     if (surf.pos.length) {
       const g = new THREE.BufferGeometry();
@@ -530,11 +596,29 @@ export class GroundMap {
       group.add(m);
     }
 
-    // water areas
-    const wl = layer(LAYERS.water);
-    if (wl) {
-      const pos: number[] = [];
-      for (let i = 0; i < wl.length; i++) {
+    // water areas (+ rivers drawn as lines in the world tiles)
+    const wl = layer(src === "gsi" ? LAYERS.water : ["water"]);
+    const pos: number[] = [];
+    if (src === "world" && tile.layers.waterway) {
+      const ww = tile.layers.waterway;
+      for (let i = 0; i < ww.length; i++) {
+        const f = ww.feature(i);
+        if (f.type !== 2 || str(f.properties.brunnel) === "tunnel") continue;
+        const w = WATERWAY_W[str(f.properties.class)] ?? 3;
+        for (const ring of f.loadGeometry()) {
+          const pts = toPts(ring, f.extent);
+          for (let k = 0; k + 1 < pts.length; k++) {
+            const a = pts[k], b = pts[k + 1];
+            const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1;
+            const nx = (-dz / L) * (w / 2), nz = (dx / L) * (w / 2);
+            pos.push(a.x + nx, 0.08, a.z + nz, a.x - nx, 0.08, a.z - nz, b.x + nx, 0.08, b.z + nz);
+            pos.push(b.x + nx, 0.08, b.z + nz, a.x - nx, 0.08, a.z - nz, b.x - nx, 0.08, b.z - nz);
+          }
+        }
+      }
+    }
+    {
+      for (let i = 0; wl && i < wl.length; i++) {
         const f = wl.feature(i);
         if (f.type !== 3) continue;
         for (const poly of classifyRings(f.loadGeometry())) {

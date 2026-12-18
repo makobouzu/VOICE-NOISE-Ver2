@@ -459,3 +459,12 @@ LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
 
 - NOISE のグリッチ（src/three/post.ts の SignalShader）は砂嵐をやめ、デジタルグリッチにした：画面が細い横帯に分かれて左右にずれ（毎秒約 10 回切り替え）、縁にシアン／赤・黄の色ずれ、ところどころの帯が横に流れる光の筋になる。グリッチは NOISE の音を検知したときだけ出る（ライブのマイク・NOISE の音源再生とも）。レベル 0.12 未満（部屋のかすかな雑音）では出ず、0.12〜0.85 で強くなり、音がやむと約 0.3 秒で消える（CityScene.ts の `glitchEnv`）。音が大きいほど、ずれる帯の数・ずれ幅・筋が増える（uStatic / uTear）。
 - 霧（src/three/CityScene.ts の uFogNear / uFogFar）は、見ている場所は残し、その奥がズームアウトするほど早く霧に沈む。霧の外は描画もタイル読み込みもしない（camera.far が霧に連動）ので、ズームアウト時の負荷が下がる。
+
+### 海外の地面（道路・線路・川）— OpenFreeMap
+
+- 日本国内は国土地理院ベクトルタイル（z16）、それ以外は OpenFreeMap（OpenStreetMap 由来、OpenMapTiles 形式、z14）で道路・線路・川・湖海を描く。見た目（路面・中央線・線路・高架・水面）は国内と同じ。
+- OpenFreeMap の公開サーバーは登録・API キー不要。接続先は `https://tiles.openfreemap.org/planet`（TileJSON。そこに書かれたタイル URL を使う）。別のサーバーや自前ホストにする場合は `.env.local` の `NEXT_PUBLIC_WORLD_VT_TILEJSON` に TileJSON の URL を書く。
+- 公開サービスは「現状のまま・変更や終了の可能性あり」の条件。止まった場合は海外の地面が方眼だけになるだけで、ほかの機能は動く。
+- 地図の読み込みで、表示している地域が OpenFreeMap のサーバーに伝わる（国土地理院・Cesium と同じ仕組み）。
+- クレジット：ABOUT に「OpenFreeMap © OpenMapTiles © OpenStreetMap contributors」を表示。
+- 「日本かどうか」の判定（src/lib/config.ts の `inJapan`）は、日本周辺の枠から朝鮮半島・中国沿岸・ロシア極東・サハリン南部を除いたもの。建物（PLATEAU か OSM か）と地面（国土地理院か OpenFreeMap か）の切り替えに使う。

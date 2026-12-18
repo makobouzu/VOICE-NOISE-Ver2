@@ -969,7 +969,7 @@ export default function App() {
               ))}
               <p className="credits">
                 CREDITS — 3D city model: 3D都市モデル（国土交通省 PLATEAU）を加工して作成 / Cesium ion Japan 3D Buildings ·
-                roads, railways, water: 出典 国土地理院ベクトルタイル (GSI Japan) · areas without PLATEAU data and outside Japan: © OpenStreetMap contributors (Cesium OSM Buildings) · AI
+                roads, railways, water: 出典 国土地理院ベクトルタイル (GSI Japan) · outside Japan: OpenFreeMap © OpenMapTiles © OpenStreetMap contributors · buildings where PLATEAU has no data and outside Japan: © OpenStreetMap contributors (Cesium OSM Buildings) · AI
                 filter: RNNoise (Xiph.Org)
               </p>
             </details>

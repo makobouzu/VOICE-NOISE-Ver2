@@ -29,7 +29,22 @@ export const CITY_SOURCE: CitySource =
 export const OSM_FILL = process.env.NEXT_PUBLIC_OSM_FILL !== "false";
 /** optional: a tileset.json to use as the fill instead of Cesium OSM Buildings (self-hosted / testing) */
 export const OSM_FILL_URL = process.env.NEXT_PUBLIC_OSM_FILL_URL ?? "";
-export const inJapan = (lat: number, lng: number) => lat > 20 && lat < 46.5 && lng > 122 && lng < 154;
+/**
+ * Rough "is this Japan?" for choosing data sources (PLATEAU / GSI vs worldwide OSM).
+ * A box around Japan, minus the neighbours that fall inside it: the Korean peninsula and its islands,
+ * the Chinese coast and the Russian Far East (the boxes below hold no Japanese land).
+ */
+const NOT_JAPAN: [number, number, number, number][] = [
+  // [latMin, latMax, lngMin, lngMax]
+  [27.2, 38.8, 122, 128], // Chinese coast, Yellow Sea, Jeju, Korea's west
+  [34.0, 34.9, 126, 128.9], // Korea's southern islands (Geoje …) — Tsushima lies east of 129.1
+  [34.9, 38.8, 128, 131], // Korea's south-east and east coast, Ulleungdo
+  [38.8, 43.0, 122, 131], // North Korea, north-east China
+  [42.5, 46.5, 122, 139], // Russian Far East (Hokkaido starts east of 139.3)
+  [45.6, 46.5, 141.5, 144.5], // southern Sakhalin
+];
+export const inJapan = (lat: number, lng: number) =>
+  lat > 20 && lat < 46.5 && lng > 122 && lng < 154 && !NOT_JAPAN.some(([a, b, c, d]) => lat >= a && lat <= b && lng >= c && lng <= d);
 /** initial guess of ground ellipsoid height (m); auto-calibrated from loaded buildings */
 export const GROUND_ELLIPSOID_HEIGHT = num(process.env.NEXT_PUBLIC_GROUND_HEIGHT, 45);
 export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "";
