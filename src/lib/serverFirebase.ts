@@ -72,3 +72,41 @@ export async function setRecordingHidden(id: string, hidden: boolean): Promise<v
   });
   if (!res.ok) throw new Error(`update failed ${res.status}`);
 }
+
+/**
+ * Give every recording that lacks one a `geohash` (of its starting point), so the public map's
+ * area query finds it. Recordings made with the current site already have it; this is for older ones.
+ * Returns how many were updated. Safe to run any number of times.
+ */
+export async function backfillGeohash(): Promise<{ updated: number; scanned: number }> {
+  const { geohashForLocation } = await import("geofire-common");
+  const token = await accessToken();
+  const base = `https://firestore.googleapis.com/v1/projects/${process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID}/databases/(default)/documents/recordings`;
+  type Val = { doubleValue?: number; integerValue?: string; arrayValue?: { values?: Val[] }; mapValue?: { fields?: Record<string, Val> }; stringValue?: string };
+  const num = (v?: Val) => (v?.doubleValue ?? (v?.integerValue !== undefined ? Number(v.integerValue) : NaN));
+  let pageToken = "";
+  let updated = 0;
+  let scanned = 0;
+  do {
+    const url = `${base}?pageSize=300&mask.fieldPaths=path&mask.fieldPaths=geohash${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error(`list failed ${res.status}`);
+    const json = (await res.json()) as { documents?: { name: string; fields?: Record<string, Val> }[]; nextPageToken?: string };
+    for (const d of json.documents ?? []) {
+      scanned++;
+      if (d.fields?.geohash?.stringValue) continue;
+      const first = d.fields?.path?.arrayValue?.values?.[0]?.mapValue?.fields;
+      const lat = num(first?.lat), lng = num(first?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const id = d.name.split("/").pop()!;
+      const r = await fetch(`${docUrl(id)}?updateMask.fieldPaths=geohash&currentDocument.exists=true`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ fields: { geohash: { stringValue: geohashForLocation([lat, lng], 10) } } }),
+      });
+      if (r.ok) updated++;
+    }
+    pageToken = json.nextPageToken ?? "";
+  } while (pageToken);
+  return { updated, scanned };
+}

@@ -5,32 +5,28 @@ import { audioCtx } from "@/audio/context";
 import { listMics, LiveInput, savedTrim, storeTrim, type CaptureResult, type LiveStats, type MicInfo } from "@/audio/live";
 import { Player } from "@/audio/player";
 import { LEVEL_HZ, MAX_RECORD_SEC, type Mode } from "@/lib/config";
-import { LEAD, STATEMENT } from "@/lib/copy";
-import { demoRecordings } from "@/lib/demo";
 import { firebaseEnabled } from "@/lib/firebase";
 import { distanceM, fmtCoord, getOrigin, pathLength, toLatLng } from "@/lib/geo";
 import { LocationService, type Fix, type LocStatus } from "@/lib/location";
-import { saveRecording, subscribeRecordings, type PathPoint, type Recording } from "@/lib/recordings";
+import { fetchLimit, uploadRecording, type PathPoint, type Recording } from "@/lib/recordings";
+import { clearDraft, listOutbox, loadDraft, newRecordingId, saveDraft, type StoredRecording } from "@/lib/localstore";
+import { LIMIT, type LimitState } from "@/lib/ratelimit";
 import { PathTracker } from "@/lib/tracker";
 import { CityScene, type Filter, type SceneStats } from "@/three/CityScene";
 import { ACCENT_HEX } from "@/three/theme";
 import { SeekBar } from "./Waveform";
+import { Intro, type LoadStage } from "./Intro";
+import { MenuSheet } from "./MenuSheet";
+import { DockPlayer } from "./DockPlayer";
+import { useLowBattery } from "@/hooks/useLowBattery";
+import { SaveDialog } from "./SaveDialog";
+import { fmtDate, fmtTime, hhmm, stamp } from "@/lib/format";
+import { useOutbox } from "@/hooks/useOutbox";
+import { useRecordingsFeed } from "@/hooks/useRecordingsFeed";
 
 type RecState = "idle" | "starting" | "recording" | "review" | "saving";
 type Sheet = "none" | "list" | "detail";
 
-const fmtTime = (s: number) => {
-  const m = Math.floor(s / 60);
-  const r = Math.floor(s % 60);
-  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
-};
-const fmtDate = (d: Date) =>
-  d.toLocaleString("en-GB", { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }).toUpperCase();
-const stamp = () => {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
-};
 /** re-centre the world when something is farther than this from the current origin */
 const RECENTER_M = 3000;
 
@@ -74,7 +70,22 @@ export default function App() {
   const [recState, setRecState] = useState<RecState>("idle");
   const [elapsed, setElapsed] = useState(0);
   const [livePath, setLivePath] = useState<PathPoint[]>([]);
-  const [result, setResult] = useState<(CaptureResult & { path: PathPoint[]; levels: number[]; mode: Mode }) | null>(null);
+  const [result, setResult] = useState<(CaptureResult & { id: string; path: PathPoint[]; levels: number[]; mode: Mode }) | null>(null);
+  // on-device safety: the recording in progress is copied every few seconds; saved ones wait in the outbox
+  const recIdRef = useRef("");
+  const stoppedByHideRef = useRef(false);
+  const [limit, setLimit] = useState<LimitState | null>(null);
+  // battery saver: remembered on this device; switched on automatically when the battery is low
+  const [saver, setSaver] = useState(false);
+  const changeSaver = useCallback((on: boolean) => {
+    setSaver(on);
+    sceneRef.current?.setLowPower(on);
+    try {
+      localStorage.setItem("vn-saver", on ? "1" : "0");
+    } catch {
+      /* private mode */
+    }
+  }, []);
   const [title, setTitle] = useState("");
   const [desc, setDesc] = useState("");
 
@@ -119,6 +130,14 @@ export default function App() {
     const s = new CityScene(mountRef.current);
     sceneRef.current = s;
     s.onFollowChange = setFollowing;
+    try {
+      if (localStorage.getItem("vn-saver") === "1") {
+        s.setLowPower(true);
+        setSaver(true);
+      }
+    } catch {
+      /* private mode */
+    }
     s.onTravelChange = (on) => flash(on ? "MOVING FAST — WIDER VIEW, LIGHTER CITY" : "BACK TO THE WALKING VIEW", 3500);
     const iv = window.setInterval(() => setHud(s.getStats()), 300);
     return () => {
@@ -138,13 +157,8 @@ export default function App() {
   useEffect(() => sceneRef.current?.setRecordings(recs), [recs]);
 
   /* ------------------------------------------------------- firestore */
-  useEffect(() => {
-    const demo = new URLSearchParams(location.search).has("demo") ? demoRecordings() : [];
-    return subscribeRecordings(
-      (list) => setRecs([...list, ...demo]),
-      (e) => flash(`ARCHIVE ERROR: ${e.message}`),
-    );
-  }, [flash]);
+  const feed = useRecordingsFeed(hud ? toLatLng(hud.target.x, hud.target.z) : null, flash);
+  useEffect(() => setRecs(feed), [feed]);
 
   /* -------------------------------------------------- mic (live input) */
   const startMic = useCallback(async () => {
@@ -265,7 +279,6 @@ export default function App() {
   }, []);
 
   /* ------------------------------------------------- loading gate (intro) */
-  type LoadStage = "locating" | "city" | "ready";
   const [loadStage, setLoadStage] = useState<LoadStage>("locating");
   const [loadPct, setLoadPct] = useState(0);
 
@@ -500,6 +513,8 @@ export default function App() {
     if (!locRef.current) void startLocation();
     levelsRef.current = [];
     peakRef.current = 0;
+    recIdRef.current = newRecordingId();
+    stoppedByHideRef.current = false;
     live.startRecording();
     const scene = sceneRef.current;
     const tracker = new PathTracker(
@@ -532,12 +547,103 @@ export default function App() {
     const res = await live.stopRecording();
     void wakeRef.current?.release();
     wakeRef.current = null;
-    setResult({ ...res, path, levels: [...levelsRef.current], mode: modeRef.current });
+    const id = recIdRef.current || newRecordingId();
+    const defaultTitle = `${modeRef.current.toUpperCase()}_${stamp()}`;
+    setResult({ ...res, id, path, levels: [...levelsRef.current], mode: modeRef.current });
     setProgress(0);
-    setTitle(`${modeRef.current.toUpperCase()}_${stamp()}`);
+    setTitle(defaultTitle);
     setDesc("");
     setRecState("review");
+    // keep it on the device until it is saved or discarded (survives closing / crashing)
+    if (path.length) {
+      void saveDraft({
+        id, mode: modeRef.current, title: defaultTitle, description: "", duration: res.duration, path,
+        levels: [...levelsRef.current], blob: res.blob, mimeType: res.mimeType, createdAt: Date.now(),
+      }).catch(() => {});
+    }
   }, []);
+
+  // while recording: a safety copy every 10 s, and a clean stop if the screen goes off / the app is left
+  useEffect(() => {
+    if (recState !== "recording") return;
+    const iv = window.setInterval(() => {
+      const snap = liveRef.current?.snapshot();
+      const pts = trackerRef.current?.points;
+      if (!snap || !pts?.length) return;
+      void saveDraft({
+        id: recIdRef.current, mode: modeRef.current, title: `${modeRef.current.toUpperCase()}_${stamp()}`, description: "",
+        duration: snap.duration, path: [...pts], levels: [...levelsRef.current], blob: snap.blob, mimeType: snap.mimeType,
+        createdAt: Date.now(),
+      }).catch(() => {});
+    }, 10_000);
+    const hide = () => {
+      stoppedByHideRef.current = true;
+      void stopRecording();
+    };
+    const onVis = () => document.visibilityState === "hidden" && hide();
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", hide);
+    return () => {
+      window.clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", hide);
+    };
+  }, [recState, stopRecording]);
+
+  // low battery (Chrome / Android expose it; iPhone does not): turn the saver on once, and say so
+  useLowBattery(() => {
+    if (sceneRef.current?.batterySaver) return;
+    changeSaver(true);
+    flash("LOW BATTERY — BATTERY SAVER ON (MENU)", 5000);
+  });
+
+  // the outbox: retries uploads in the background (online again, page visible, every 30 s, next visit)
+  const recStateRef = useRef<RecState>("idle");
+  const { outbox, outboxRef } = useOutbox(() => {
+    if (recStateRef.current !== "saving") flash("A RECORDING KEPT ON THIS DEVICE HAS BEEN UPLOADED.");
+  });
+
+  useEffect(() => {
+    recStateRef.current = recState;
+    if (recState === "review") void fetchLimit().then(setLimit).catch(() => {});
+  }, [recState]);
+
+  // a recording left unsaved last time (closed, locked, crashed): bring it back for review
+  useEffect(() => {
+    if (!entered) return;
+    let off = false;
+    void (async () => {
+      try {
+        const d = await loadDraft();
+        if (off || !d || recStateRef.current !== "idle") return;
+        const queued = await listOutbox().catch(() => []);
+        if (queued.some((q) => q.id === d.id)) return void clearDraft();
+        setResult({ blob: d.blob, mimeType: d.mimeType, duration: d.duration, id: d.id, path: d.path, levels: d.levels, mode: d.mode });
+        setTitle(d.title);
+        setDesc(d.description);
+        setProgress(0);
+        setRecState("review");
+        flash("AN UNSAVED RECORDING WAS RESTORED — ARCHIVE OR DISCARD IT", 6000);
+      } catch {
+        /* no on-device storage */
+      }
+    })();
+    return () => {
+      off = true;
+    };
+  }, [entered, flash]);
+
+  // back on the page after the screen went off mid-recording
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === "visible" && stoppedByHideRef.current) {
+        stoppedByHideRef.current = false;
+        flash("RECORDING STOPPED WHEN YOU LEFT THE SCREEN — KEPT UP TO THAT POINT", 6000);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [flash]);
 
   useEffect(() => {
     if (recState !== "recording") return;
@@ -550,6 +656,10 @@ export default function App() {
     }, 1000 / LEVEL_HZ);
     return () => window.clearInterval(iv);
   }, [recState, stopRecording]);
+
+  const discard = useCallback(() => {
+    void clearDraft().catch(() => {});
+  }, []);
 
   const clearLive = useCallback(() => {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -586,25 +696,46 @@ export default function App() {
     if (!firebaseEnabled) return flash("FIREBASE NOT CONFIGURED — see README");
     stopPlayback();
     setRecState("saving");
-    try {
-      const id = await saveRecording({
-        mode: result.mode,
-        title: title.trim() || `${result.mode.toUpperCase()}_${stamp()}`,
-        description: desc.trim(),
-        duration: result.duration,
-        path: result.path,
-        levels: result.levels,
-        distance: pathLength(result.path),
-        blob: result.blob,
-        mimeType: result.mimeType,
-      });
-      clearLive();
+    const item: StoredRecording = {
+      id: result.id,
+      mode: result.mode,
+      title: title.trim() || `${result.mode.toUpperCase()}_${stamp()}`,
+      description: desc.trim(),
+      duration: result.duration,
+      path: result.path,
+      levels: result.levels,
+      blob: result.blob,
+      mimeType: result.mimeType,
+      createdAt: Date.now(),
+    };
+    const showSaved = (id: string) => {
       flash("ARCHIVED.");
       window.setTimeout(() => {
         setSelectedId(id);
         sceneRef.current?.setSelected(id);
         setSheet("detail");
       }, 800);
+    };
+    const ob = outboxRef.current;
+    try {
+      if (ob) {
+        // safe on the device first, then sent; a failed upload is retried automatically
+        const outcome = await ob.add(item);
+        void clearDraft().catch(() => {});
+        clearLive();
+        if (outcome === "uploaded") showSaved(item.id);
+        else if (outcome === "limited") {
+          const st = await ob.status();
+          flash(`${LIMIT} RECORDINGS THIS HOUR — KEPT ON THIS DEVICE, UPLOADS AT ${st.limitedUntil ? hhmm(st.limitedUntil) : "THE NEXT HOUR"}`, 7000);
+        } else flash("NO CONNECTION — KEPT ON THIS DEVICE, UPLOADS AUTOMATICALLY", 6000);
+      } else {
+        // no on-device storage (private browsing): upload directly
+        const id = await uploadRecording(item);
+        void clearDraft().catch(() => {});
+        clearLive();
+        showSaved(id);
+      }
+      void fetchLimit().then(setLimit).catch(() => {});
     } catch (e) {
       setRecState("review");
       flash(`SAVE FAILED: ${(e as Error).message}`);
@@ -718,76 +849,28 @@ export default function App() {
 
       {/* ---------------- sheets (list / detail) */}
       {sheet === "list" && (
-        <section className="sheet list">
-          <header>
-            <h3>MENU</h3>
-            <button className="close" onClick={() => setSheet("none")} aria-label="Close">
-              ×
-            </button>
-          </header>
-          <button
-            className="menuAbout"
-            onClick={() => {
-              setSheet("none");
-              setShowAbout(true);
-            }}
-          >
-            <span>ABOUT THE WORK</span>
-            <i>→</i>
-          </button>
-          <div className="menuSens">
-            <h4 className="menuLabel">
-              MIC SENSITIVITY
-              <span>
-                AUTO{stats.gain > 0 ? ` ×${(stats.gain / Math.pow(10, trim / 20)).toFixed(1)}` : ""}
-                {trim !== 0 ? ` · ${trim > 0 ? "+" : ""}${trim} dB` : ""}
-              </span>
-            </h4>
-            <div className="sensRow">
-              <span>LOW</span>
-              <input
-                type="range"
-                min={-12}
-                max={12}
-                step={1}
-                value={trim}
-                onChange={(e) => changeTrim(Number(e.target.value))}
-                aria-label="Microphone sensitivity, decibels on top of the automatic level"
-              />
-              <span>HIGH</span>
-              {trim !== 0 && (
-                <button className="sensReset" onClick={() => changeTrim(0)}>
-                  AUTO
-                </button>
-              )}
-            </div>
-          </div>
-          <h4 className="menuLabel">ARCHIVE — show on map</h4>
-          <nav className="seg menuFilter" aria-label="Filter recordings">
-            {(["all", "voice", "noise"] as Filter[]).map((f) => (
-              <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
-                {f !== "all" && <b className={`pin ${f}`} />}
-                {f.toUpperCase()}
-                <i>{counts[f]}</i>
-              </button>
-            ))}
-          </nav>
-          {!firebaseEnabled && !isDemo && <p className="muted">Firebase not configured — archive is empty.</p>}
-          <ul>
-            {visibleRecs.map((r) => (
-              <li key={r.id}>
-                <button onClick={() => select(r.id)} className={r.id === selectedId ? "on" : ""}>
-                  <b className={`pin ${r.mode}`} />
-                  <span className="t">{r.title}</span>
-                  <span className="m">
-                    {fmtDate(r.createdAt)} · {fmtTime(r.duration)}
-                    {fix ? ` · ${(distanceM(fix, r.path[0]) / 1000).toFixed(1)}KM` : ""}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+        <MenuSheet
+          onClose={() => setSheet("none")}
+          onAbout={() => {
+            setSheet("none");
+            setShowAbout(true);
+          }}
+          outbox={outbox}
+          onRetry={() => void outboxRef.current?.flush(true)}
+          saver={saver}
+          onSaver={changeSaver}
+          autoGain={stats.gain}
+          trim={trim}
+          onTrim={changeTrim}
+          filter={filter}
+          onFilter={setFilter}
+          counts={counts}
+          emptyNote={!firebaseEnabled && !isDemo}
+          recs={visibleRecs}
+          selectedId={selectedId}
+          onSelect={select}
+          fix={fix}
+        />
       )}
 
       {sheet === "detail" && selected && recState === "idle" && (
@@ -824,40 +907,15 @@ export default function App() {
       <section className={`dock ${recState} ${selected && recState === "idle" ? "hasPlayer" : ""}`}>
         {/* phones: the dock becomes the player while a recording is selected (map stays visible) */}
         {selected && recState === "idle" && (
-          <div className={`dockPlayer ${selected.mode}`}>
-            <div className="dpHead">
-              <span className="chip" style={{ background: ACCENT_HEX[selected.mode] }}>
-                {selected.mode.toUpperCase()}
-              </span>
-              <b className="dpTitle">{selected.title}</b>
-              <button className="dpClose" onClick={() => select(null)} aria-label="Close player">
-                ×
-              </button>
-            </div>
-            <div className="dpMeta">
-              {fmtDate(selected.createdAt)} · {selected.distance}M
-              {selected.description ? ` · ${selected.description}` : ""}
-            </div>
-            <div className="dpRow">
-              <button
-                className="dpPlay"
-                onClick={togglePlay}
-                disabled={loadingAudio}
-                aria-label={playing ? "Pause" : "Play"}
-                style={{ background: ACCENT_HEX[selected.mode] }}
-              >
-                {loadingAudio ? "…" : playing ? "❚❚" : "▶"}
-              </button>
-              <SeekBar
-                levels={selected.levels}
-                progress={progress}
-                duration={selected.duration}
-                color={ACCENT_HEX[selected.mode]}
-                onSeek={onSeekSelected}
-              />
-            </div>
-            <p className="dpNote">MIC RETURN MUTED WHILE A RECORDING IS OPEN</p>
-          </div>
+          <DockPlayer
+            rec={selected}
+            playing={playing}
+            loading={loadingAudio}
+            progress={progress}
+            onToggle={togglePlay}
+            onSeek={onSeekSelected}
+            onClose={() => select(null)}
+          />
         )}
         <div className="live" aria-live="off">
           <Meter label="AI VOICE" value={stats.vad} hot={stats.voice} />
@@ -945,133 +1003,37 @@ export default function App() {
 
       {/* ---------------- save dialog */}
       {(recState === "review" || recState === "saving") && result && (
-        <section className="modal">
-          <div className={`dialog ${result.mode}`}>
-            <div className="chip" style={{ background: ACCENT_HEX[result.mode] }}>
-              {result.mode.toUpperCase()} · {fmtTime(result.duration)} · {pathLength(result.path).toFixed(0)}M
-            </div>
-            <SeekBar
-              levels={result.levels}
-              progress={progress}
-              duration={result.duration}
-              color={ACCENT_HEX[result.mode]}
-              onSeek={onSeekPreview}
-            />
-            <button className="ghost" onClick={preview}>
-              {playing ? "❚❚ PAUSE" : "▶ PREVIEW"}
-            </button>
-            <label>
-              TITLE
-              <input value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} />
-            </label>
-            <label>
-              DESCRIPTION
-              <textarea value={desc} maxLength={500} rows={3} onChange={(e) => setDesc(e.target.value)} />
-            </label>
-            <p className="notice">
-              Saved recordings are public, with their route. Don&apos;t publish private conversations or anything that
-              identifies a person without consent.
-            </p>
-            <div className="actions">
-              <button className="ghost" onClick={() => (stopPlayback(), clearLive())} disabled={recState === "saving"}>
-                DISCARD
-              </button>
-              <button className="ghost" onClick={download}>
-                SAVE FILE
-              </button>
-              <button className="primary" onClick={save} disabled={recState === "saving"}>
-                {recState === "saving" ? "UPLOADING…" : "ARCHIVE ⟶"}
-              </button>
-            </div>
-          </div>
-        </section>
+        <SaveDialog
+          result={result}
+          progress={progress}
+          playing={playing}
+          onSeek={onSeekPreview}
+          onPreview={preview}
+          title={title}
+          onTitle={setTitle}
+          desc={desc}
+          onDesc={setDesc}
+          limit={limit}
+          saving={recState === "saving"}
+          onDiscard={() => (stopPlayback(), discard(), clearLive())}
+          onDownload={download}
+          onSave={save}
+        />
       )}
 
-      {/* ---------------- intro */}
+      {/* ---------------- intro / about */}
       {(!entered || showAbout) && (
-        <section className={`intro ${entered ? "aboutView" : ""}`}>
-          {entered && (
-            <button className="aboutClose" onClick={() => setShowAbout(false)} aria-label="Back to the map">
-              ×
-            </button>
-          )}
-          <div className="introInner">
-            <h1>
-              voice <span>|</span> noise
-            </h1>
-            <p className="lead">{LEAD}</p>
-            <ul className="introModes">
-              <li>
-                <b className="pin voice" />
-                <span>
-                  <b>VOICE</b> only what the AI hears as human
-                </span>
-              </li>
-              <li>
-                <b className="pin noise" />
-                <span>
-                  <b>NOISE</b> only what the AI throws away
-                </span>
-              </li>
-            </ul>
-            <p className="introHow">Listen live, walk &amp; record — your route becomes a line. Tap a pin to play.</p>
-            <p className="notice">
-              🎧 Headphones on · uses mic &amp; location · saved recordings are public
-              {embedded && (
-                <>
-                  {" · "}
-                  <a href={typeof window !== "undefined" ? window.location.href : "/"} target="_blank" rel="noopener">
-                    open full screen ↗
-                  </a>
-                </>
-              )}
-            </p>
-            <p className="modeNote">
-              You enter as <b className={mode}>{mode.toUpperCase()}</b> — switch anytime at the bottom.
-            </p>
-            <details className="about" open={entered ? true : undefined}>
-              <summary>ABOUT THE WORK</summary>
-              <p>
-                Noise-cancelling AI splits the city in two: what it decides is a human voice, and everything else. This
-                archive records both halves — separately.
-              </p>
-              {STATEMENT.map((t, i) => (
-                <p key={i}>{t}</p>
-              ))}
-              <p className="credits">
-                CREDITS — 3D city model: 3D都市モデル（国土交通省 PLATEAU）を加工して作成 / Cesium ion Japan 3D Buildings ·
-                roads, railways, water: 出典 国土地理院ベクトルタイル (GSI Japan) · outside Japan: OpenFreeMap © OpenMapTiles © OpenStreetMap contributors · buildings where PLATEAU has no data and outside Japan: © OpenStreetMap contributors (Cesium OSM Buildings) · AI
-                filter: RNNoise (Xiph.Org)
-              </p>
-            </details>
-            {entered ? (
-              <button className="enter ready" onClick={() => setShowAbout(false)}>
-                <span className="enterLabel">BACK TO THE MAP ⟶</span>
-              </button>
-            ) : (
-            <button
-              className={`enter ${loadStage === "ready" ? "ready" : "loading"}`}
-              onClick={enter}
-              disabled={loadStage !== "ready"}
-              aria-busy={loadStage !== "ready"}
-            >
-              <span className="enterBar" style={{ transform: `scaleX(${loadStage === "locating" ? 0.04 : loadPct / 100})` }} />
-              <span className="enterLabel">
-                {loadStage === "locating"
-                  ? "SEARCHING FOR YOUR LOCATION…"
-                  : loadStage === "city"
-                    ? `BUILDING THE CITY  ${String(loadPct).padStart(2, "0")}%`
-                    : "ENTER ⟶"}
-              </span>
-            </button>
-            )}
-            {loadStage === "locating" && offerSkip && (
-              <button className="skipLoc" onClick={startWithoutLocation}>
-                GPS IS SLOW HERE — START WITHOUT LOCATION
-              </button>
-            )}
-          </div>
-        </section>
+        <Intro
+          entered={entered}
+          embedded={embedded}
+          mode={mode}
+          loadStage={loadStage}
+          loadPct={loadPct}
+          offerSkip={offerSkip}
+          onEnter={enter}
+          onClose={() => setShowAbout(false)}
+          onSkipLocation={startWithoutLocation}
+        />
       )}
 
       {toast && <div className="toast">{toast}</div>}

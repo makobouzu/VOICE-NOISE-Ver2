@@ -132,7 +132,11 @@ async function openLocalMic(): Promise<{ stream: MediaStream; picked: MicInfo | 
 }
 
 function pickMime(): string {
-  const cands = ["audio/webm;codecs=opus", "audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"];
+  // MP4/AAC first: it plays on every browser (Chrome 126+ and Safari record it). WebM/Opus — Firefox,
+  // older Chrome — does not decode reliably on iPhone, so it is only the fallback.
+  // A plain "audio/mp4" without AAC (Chrome on Linux, no AAC encoder) means Opus inside MP4, which
+  // older iPhones can't decode either — so plain mp4 comes after WebM.
+  const cands = ["audio/mp4;codecs=mp4a.40.2", "audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"];
   for (const m of cands) if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)) return m;
   return "";
 }
@@ -310,6 +314,13 @@ export class LiveInput {
     this.recorder.ondataavailable = (e) => e.data.size && this.chunks.push(e.data);
     this.recorder.start(1000);
     this.recStartedAt = performance.now();
+  }
+
+  /** what has been recorded so far, without stopping (for the on-device safety copy) */
+  snapshot(): CaptureResult | null {
+    if (!this.recorder || !this.chunks.length) return null;
+    const mimeType = this.recorder.mimeType || "audio/webm";
+    return { blob: new Blob(this.chunks, { type: mimeType }), mimeType, duration: this.elapsed };
   }
 
   get elapsed() {

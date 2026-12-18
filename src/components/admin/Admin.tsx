@@ -87,6 +87,22 @@ export default function Admin() {
     }
   }, []);
 
+  /** add the map's area-search key (geohash) to older recordings */
+  const backfill = useCallback(async () => {
+    setBusy(true);
+    setMsg("位置の検索キーを付けています…");
+    try {
+      const res = await fetch("/admin/api/backfill", { method: "POST", headers: { "X-VN-Admin": "1" } });
+      const json = (await res.json().catch(() => ({}))) as { updated?: number; scanned?: number; error?: string };
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      setMsg(`${json.scanned ?? 0} 件を確認し、${json.updated ?? 0} 件に位置の検索キーを付けました。`);
+    } catch (e) {
+      setMsg(`付けられませんでした: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   /* ------------------------------------------------------------ states */
   if (!firebaseEnabled) return <Shell>Firebase が設定されていません（.env.local）。</Shell>;
   /* ------------------------------------------------------------- admin */
@@ -129,6 +145,14 @@ export default function Admin() {
         </button>
         <button className="admShow" disabled={busy || picked.length === 0} onClick={() => setHidden(picked, false)}>
           再表示
+        </button>
+        <button
+          className="admShow"
+          disabled={busy}
+          onClick={backfill}
+          title="以前の録音に、地図の範囲検索用の位置キー（geohash）を付けます。何度実行しても問題ありません。"
+        >
+          BACKFILL（位置キー）
         </button>
       </div>
       {msg && <p className="admMsg">{msg}</p>}

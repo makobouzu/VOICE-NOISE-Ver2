@@ -53,6 +53,7 @@ export class CityScene {
   private maskCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 6000);
   private maskFrame = 0;
   private glitchEnv = 0;
+  private ambient = 0;
   private maskAnchor: THREE.Vector2 | null = null;
   // long moves: free the old place's tiles, then make sure buildings really appear at the new one
   private moveAt = 0;
@@ -145,6 +146,7 @@ export class CityScene {
     this.controls.autoRotate = true;
     this.controls.autoRotateSpeed = 0.25;
     this.controls.target.set(0, 0, 0);
+    this.controls.addEventListener("change", () => this.poke());
     this.controls.addEventListener("start", () => {
       this.controls.autoRotate = false;
       this.follow = null;
@@ -285,7 +287,7 @@ export class CityScene {
     }
     if (this.city) {
       this.scene.add(this.city.object);
-      if (this.travel) this.city.setDetail?.(2.5);
+      this.applyDetail();
       console.info(`[city] loading ${this.city.label}`);
     } else {
       fallback(
@@ -358,6 +360,33 @@ export class CityScene {
     if (!this.city) this.loadCity(getOrigin());
   }
 
+  /* ------------------------------------------------- battery saver */
+  // Saver on: 30 fps at most, resolution ×1, coarser buildings, closer fog.
+  // Always: when nothing moves on screen for a few seconds, draw fewer frames (24, or 15 with saver).
+  private lowPower = false;
+  private lastActive = performance.now();
+  private lastDraw = 0;
+  private targetFps = 60;
+  private lastCam = new THREE.Vector3();
+  setLowPower(on: boolean) {
+    if (this.lowPower === on) return;
+    this.lowPower = on;
+    this.basePR = on ? 1 : Math.min(window.devicePixelRatio, 1.5);
+    if (this.renderer.getPixelRatio() > this.basePR) this.setPixelRatio(this.basePR);
+    this.applyDetail();
+    this.poke();
+  }
+  get batterySaver() {
+    return this.lowPower;
+  }
+  /** something happened that should be drawn smoothly (input, audio, a fly) */
+  poke() {
+    this.lastActive = performance.now();
+  }
+  private applyDetail() {
+    this.city?.setDetail?.((this.travel ? 2.5 : 1) * (this.lowPower ? 1.6 : 1));
+  }
+
   /* ------------------------------------------------- travel mode (train, car …) */
   // Moving faster than ~50 km/h: pull the camera back and load coarser buildings, so the city
   // keeps up instead of streaming detail that is gone a few seconds later.
@@ -391,7 +420,7 @@ export class CityScene {
     this.travel = on;
     this.slowSince = 0;
     this.fastCount = 0;
-    this.city?.setDetail?.(on ? 2.5 : 1);
+    this.applyDetail();
     if (this.followUser) {
       const phone = window.innerWidth < 760;
       // higher and further back while travelling; back to the usual view after
@@ -702,6 +731,7 @@ export class CityScene {
   private adaptQuality(dt: number) {
     if (new URLSearchParams(location.search).has("hires")) return;
     const pr = this.renderer.getPixelRatio();
+    if (this.targetFps < 50) return; // throttled on purpose: frame rate says nothing about the load
     if (this.fps < 38) {
       this.fpsLow += dt;
       this.fpsHigh = 0;
@@ -742,6 +772,12 @@ export class CityScene {
       return;
     }
     this.raf = requestAnimationFrame(this.loop);
+    // frame budget: full speed while things move, fewer frames when the picture is still
+    const nowMs = performance.now();
+    const idle = nowMs - this.lastActive > 4000;
+    this.targetFps = this.lowPower ? (idle ? 15 : 30) : idle ? 24 : 60;
+    if (this.targetFps < 60 && nowMs - this.lastDraw < 1000 / this.targetFps - 2) return;
+    this.lastDraw = nowMs;
     this.timer.update();
     const dt = Math.min(this.timer.getDelta(), 0.1);
     const t = this.timer.getElapsed();
@@ -757,10 +793,19 @@ export class CityScene {
     // audio-reactive
     const lv = Math.min(1, this.level);
     U.uLevel.value += (lv - U.uLevel.value) * Math.min(1, dt * 12);
-    // NOISE: the picture glitches ONLY while noise is actually heard (live mic or a NOISE recording);
-    // the room's faint hiss stays under the gate, so a quiet screen stays still
+    // anything moving keeps the full frame rate: sound, a mode change, the camera, loading tiles
+    if (lv > 0.02 || this.glitchEnv > 0 || Math.abs(m - this.modeTarget) > 0.002 || (this.city && !this.city.idle())) this.poke();
+    if (this.camera.position.distanceToSquared(this.lastCam) > 0.01) {
+      this.poke();
+      this.lastCam.copy(this.camera.position);
+    }
+    // NOISE: the ambient bed is now audible all the time, so the picture glitches on what STANDS OUT
+    // from it (a car passing, a door, steps) — not on the steady hum of the place
     const noiseLv = this.levelKind === "noise" ? lv : 0;
-    const gate = THREE.MathUtils.smoothstep(noiseLv, 0.12, 0.85);
+    // the place's usual level: falls quickly, rises slowly (≈4 s), so events don't become the baseline
+    this.ambient += (noiseLv - this.ambient) * Math.min(1, dt * (noiseLv < this.ambient ? 2 : 0.25));
+    const event = Math.max(0, noiseLv - this.ambient * 1.15 - 0.03);
+    const gate = THREE.MathUtils.smoothstep(event, 0.04, 0.45);
     this.glitchEnv += (gate - this.glitchEnv) * Math.min(1, dt * (gate > this.glitchEnv ? 18 : 3)); // snaps in, fades out
     if (this.glitchEnv < 0.002) this.glitchEnv = 0;
     this.signal.uniforms.uStatic.value = m * this.glitchEnv;
@@ -789,7 +834,7 @@ export class CityScene {
     // the fog closes in harder when zoomed out: less city to load and draw (camera.far follows it)
     // what you look at stays clear; behind it the city sinks into fog sooner the further you zoom out
     U.uFogNear.value = Math.min(phone ? 1000 : 1200, 150 + camDist * 0.55);
-    U.uFogFar.value = Math.min(phone ? 2200 : 2600, camDist + Math.max(450, 1460 - camDist * 0.55));
+    U.uFogFar.value = Math.min(phone ? 2200 : 2600, camDist + Math.max(450, 1460 - camDist * 0.55)) * (this.lowPower ? 0.8 : 1);
     // nothing beyond the fog is drawn — and 3D Tiles only request what is inside the far plane
     this.camera.far = U.uFogFar.value * 1.05;
     this.camera.updateProjectionMatrix();

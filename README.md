@@ -483,3 +483,49 @@ LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
 - 最初の画面では、GPS で現在地が取れるまで街を読み込まない（「SEARCHING FOR YOUR LOCATION…」）。取れた場所で街を作り、ENTER が押せるようになる。初期設定の場所（渋谷）で勝手に始めることはない。
 - 15 秒たっても取れない（またはエラー）ときは「GPS IS SLOW HERE — START WITHOUT LOCATION」ボタンを出す。押すと初期設定の場所で始まり、あとで GPS が取れた時点で現在地へ移動して追いかけ表示になる。位置情報を拒否された場合は、すぐ初期設定の場所で始める。
 - 移動モード：速度（端末が出す速度、なければ位置の差から計算）がおおむね時速 50 km を 3 回続けて超えたら、カメラを高く・遠く（スマホ 760 m / PC 980 m）し、建物の細かさを 1/2.5 に落として読み込みを追いつかせる。時速約 30 km 未満が 15 秒続いたら元に戻る。切り替え時に画面下に短く表示。コンソール `[travel] on/off`。
+
+### NOISE の環境音を聞こえる大きさに（モード別の音量合わせ）
+
+- VOICE：これまでどおり「鳴っている音（声）」を −22 dBFS 付近にそろえ、背景の雑音は持ち上げない。
+- NOISE：環境音そのもの（街のざわめき・風・車の音）が目的なので、背景音が −38 dBFS 付近（耳を澄ませば聞こえる大きさ）になるよう最大 16 倍まで持ち上げる。大きな音は −9 dBFS を超えないよう抑える。
+- NOISE のグリッチは、その場所のふだんの音量（約 4 秒でゆっくり追従する基準）から飛び出した音（車が通る・ドア・足音など）にだけ反応する。ふだんの環境音が鳴り続けていても画面は揺れない（CityScene.ts の `ambient`）。
+
+## 17. 一般公開に向けた安定化（録音の保護・送信待ち・投稿制限・範囲読み込み・省電力・テスト）
+
+### 録音を失わない仕組み
+- **録音中の画面ロック・アプリ切り替え**：録音中は画面が消えないようにする（Wake Lock、対応端末のみ）。それでも画面が隠れたら、その時点までで録音を確定して確認画面を出す。戻ったときに「RECORDING STOPPED WHEN YOU LEFT THE SCREEN」と表示。
+- **途中保存（下書き）**：録音中は 10 秒ごと、停止時にも、録音を端末内（IndexedDB）に保管する。ページを閉じた・落ちた場合も、次に ENTER したときに確認画面で復元される。保存または破棄で消える。
+- **送信待ち（outbox）**：ARCHIVE を押すと、まず端末内に保管してからアップロードする。失敗したら端末に残し、オンライン復帰・画面に戻ったとき・30 秒ごと・次回訪問時に自動で再送（15 秒から倍々、最大 10 分間隔）。メニューに「⇪ n WAITING TO UPLOAD」と RETRY NOW。
+- 再送で二重登録にならないよう、録音ごとに固定の ID（Storage のファイル名と Firestore のドキュメント ID が同じ）を使う。
+- 端末内保存が使えないブラウザ（一部のプライベートモード）では、従来どおり直接アップロードする。
+
+### 投稿頻度の制限（1 人あたり、最初の投稿から 1 時間で 5 件まで）
+- `firestore.rules` の `limits/{uid}`（`windowStart` / `count` / `last`）で強制。録音の作成と同じ一括書き込みでしか増やせず、1 件ずつしか進まない。1 時間たつと新しい枠。
+- `storage.rules` も同じ条件で音声ファイルのアップロードを拒否する（Firestore を参照する**クロスサービスルール**）。
+- 上限に達した録音は端末に残り、枠が明けたら自動でアップロードされる。保存画面に「n OF 5 UPLOADS LEFT THIS HOUR」と表示。
+- **デプロイ**：`firebase deploy --only firestore:rules,storage` 。初回は Storage ルールが Firestore を読む権限の付与を求められるので許可する（Firebase コンソールの Storage → Rules でも確認できる）。
+
+### 端末間の再生互換性
+- 録音形式は **MP4（AAC）を優先**（Safari、Chrome 126 以降の Mac / Windows / Android）。AAC で録れないブラウザ（Firefox、Linux 版 Chrome など）だけ WebM（Opus）。
+- WebM の録音を古い iPhone で再生できない場合は、黙らずに「WEBM RECORDING CAN'T PLAY IN THIS BROWSER」と表示する。
+
+### 録音が増えたときの対応
+- 地図には、見ている場所から 4 km 以内に始まる録音を **geohash の範囲検索**で読み込む（ビューが 1.6 km 動いたら読み直し）。一覧には新しい順に 100 件。合わせて表示。
+- 以前に保存された録音には geohash が無いので、**/admin の「BACKFILL（位置キー）」を一度押す**（何度押しても問題ない）。
+- 追加のインデックス作成は不要（`geohash` の単一フィールド）。
+
+### 電池と発熱
+- メニューの **BATTERY SAVER**：最大 30 fps、解像度 ×1、建物を粗く（1/1.6）、霧を近く。端末に保存。
+- 電池残量 20% 以下（充電中でない）になると自動でオン（電池残量を取れるブラウザのみ。iPhone は不可）。
+- 画面が 4 秒動かないとき（音・カメラ・読み込み・グリッチなし）は 24 fps（省電力時 15 fps）に落とす。
+
+### コード構成
+- `src/components/App.tsx`：録音・再生・位置情報・3D をつなぐ中心部
+- `src/components/Intro.tsx`（最初の画面 / ABOUT）、`MenuSheet.tsx`（メニュー）、`SaveDialog.tsx`（保存画面）、`DockPlayer.tsx`（スマホの再生パネル）
+- `src/hooks/useRecordingsFeed.ts`（最新 + 範囲の 2 系統の購読）、`useOutbox.ts`（送信待ち）、`useLowBattery.ts`
+- `src/lib/localstore.ts`（IndexedDB：下書き・送信待ち）、`outbox.ts`（再送ロジック）、`ratelimit.ts`（投稿制限の判定）、`format.ts`
+
+### テスト
+- `yarn test`：単体テスト（vitest、33 件）— 投稿制限、地理計算と日本判定、書式、範囲読み込み、送信待ち（偽の IndexedDB）、マイク音量の自動調整（ワークレットを実行）
+- `yarn e2e`：実際の画面を自動操作する確認（12 項目）。`yarn build && yarn start` を起動しておき、別のターミナルで実行。Chrome の場所は自動検出、違う場合は `CHROME_PATH`。
+- `yarn test:rules`：Firestore ルール（投稿制限など）を Firebase エミュレーターで検査。firebase CLI と Java（最新 CLI は Java 25 以上）が必要。

@@ -24,6 +24,10 @@ service cloud.firestore {
         && request.resource.data.duration <= 610
         && request.resource.data.audioPath.matches('recordings/' + request.auth.uid + '/.*')
         && request.resource.data.createdAt == request.time
+        // 地図の範囲検索用（任意）
+        && (!('geohash' in request.resource.data) || (request.resource.data.geohash is string && request.resource.data.geohash.size() <= 12))
+        // 投稿回数の記録（limits/{uid}）と同時に書かれていること。単独の作成は不可
+        && getAfter(/databases/$(database)/documents/limits/$(request.auth.uid)).data.last == id
         // 非表示フラグは管理画面（サーバー）からのみ設定できる
         && !('hidden' in request.resource.data)
         && !('hiddenAt' in request.resource.data);
@@ -31,6 +35,45 @@ service cloud.firestore {
       // ブラウザからの編集・削除は不可。
       // 公開/非表示の切り替えは /admin（Basic認証）→ サーバーがサービスアカウントで実行（ルールの対象外）
       allow update, delete: if false;
+    }
+
+    // 投稿頻度の制限：最初の投稿から1時間の枠で5件まで。1時間たったら新しい枠になる。
+    // 録音の作成と同じ一括書き込みでだけ更新でき、1件ごとに count が1つずつ増える。
+    match /limits/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+
+      function newRecording() {
+        // 今回の書き込みで新しく作られる録音を指していること（既存の録音では数を進められない）
+        return request.resource.data.last is string
+          && existsAfter(/databases/$(database)/documents/recordings/$(request.resource.data.last))
+          && !exists(/databases/$(database)/documents/recordings/$(request.resource.data.last));
+      }
+      function shapeOk() {
+        return request.resource.data.keys().hasOnly(['windowStart', 'count', 'last'])
+          && request.resource.data.count is int;
+      }
+
+      allow create: if request.auth != null && request.auth.uid == uid
+        && shapeOk() && newRecording()
+        && request.resource.data.count == 1
+        && request.resource.data.windowStart == request.time;
+
+      allow update: if request.auth != null && request.auth.uid == uid
+        && shapeOk() && newRecording()
+        && (
+          // 1時間たった：新しい枠
+          (resource.data.windowStart + duration.value(1, 'h') <= request.time
+            && request.resource.data.count == 1
+            && request.resource.data.windowStart == request.time)
+          ||
+          // 枠の中：1件ずつ、5件まで
+          (resource.data.windowStart + duration.value(1, 'h') > request.time
+            && request.resource.data.windowStart == resource.data.windowStart
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.count <= 5)
+        );
+
+      allow delete: if false;
     }
   }
 }

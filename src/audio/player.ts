@@ -84,6 +84,20 @@ export class Player {
         this.pausedAt = 0;
         this.onEnded?.();
       };
+      // neither way can read it: say so instead of staying silent
+      await new Promise<void>((resolve, reject) => {
+        const t = window.setTimeout(resolve, 15000); // slow network: let play() try anyway
+        el.oncanplay = () => {
+          window.clearTimeout(t);
+          resolve();
+        };
+        el.onerror = () => {
+          window.clearTimeout(t);
+          const fmt = /\.webm|webm/i.test(url) ? "WEBM" : /\.ogg|ogg/i.test(url) ? "OGG" : "THIS FORMAT";
+          reject(new Error(`${fmt} RECORDING CAN'T PLAY IN THIS BROWSER`));
+        };
+        el.load();
+      });
     }
     this.pausedAt = 0;
   }

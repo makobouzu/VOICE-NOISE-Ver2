@@ -405,3 +405,17 @@ a.iconBtn { color: inherit; text-decoration: none; }
 
 /* start without location (intro, when the GPS is slow) */
 .skipLoc { display: block; width: 100%; margin-top: 10px; min-height: 40px; padding: 0 12px; border: 1px dashed var(--line); font-size: 9.5px; letter-spacing: 0.2em; color: var(--muted); background: transparent; }
+
+/* uploads waiting on this device / the hourly limit */
+.menuOutbox { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; padding: 8px 12px; border: 1px dashed var(--line); font-size: 9.5px; letter-spacing: 0.14em; }
+.menuOutbox button { flex: none; height: 30px; padding: 0 10px; border: 1px solid var(--line); font-size: 9px; letter-spacing: 0.18em; }
+.limitInfo { margin: 0; font-size: 9.5px; letter-spacing: 0.14em; color: var(--muted); }
+.limitInfo.full { color: var(--accent); }
+.menuBtn .pend { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; background: var(--accent); }
+
+/* battery saver (menu) */
+.menuSaver { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line); }
+.menuSaver .menuLabel { display: flex; flex-direction: column; gap: 3px; margin: 0; }
+.menuSaver .menuLabel span { color: var(--muted); font-size: 8.5px; letter-spacing: 0.14em; }
+.menuSaver button { flex: none; min-width: 64px; height: 32px; border: 1px solid var(--line); font-size: 10px; letter-spacing: 0.2em; }
+.menuSaver button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }

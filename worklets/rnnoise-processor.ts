@@ -133,7 +133,15 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
     const rms = Math.sqrt(e / FRAME);
     this.peak = Math.max(rms, this.peak * 0.9934); // ≈1.5 s release
     this.floor = rms < this.floor ? this.floor + (rms - this.floor) * 0.2 : this.floor * 1.0003; // ≈ ×2 in 2.3 s
-    if (this.agcOn && this.peak > this.floor * 3 && this.peak > 0.0008) {
+    if (this.agcOn && this.mode === "noise") {
+      // NOISE is about the surroundings: lift the ambient bed itself (traffic, wind, rooms) to a level
+      // you can hear, as if listening closely — while loud events still stay clear of clipping
+      const AMBIENT = 0.012; // ≈ −38 dBFS for the background
+      const PEAK_MAX = 0.35; // loud moments never pushed above ≈ −9 dBFS
+      const want = Math.min(16, Math.max(0.5, Math.min(AMBIENT / Math.max(this.floor, 1e-5), PEAK_MAX / Math.max(this.peak, 1e-5))));
+      this.agc += (want - this.agc) * (want < this.agc ? 0.3 : 0.008);
+    } else if (this.agcOn && this.peak > this.floor * 3 && this.peak > 0.0008) {
+      // VOICE: level what is happening (a voice), but never lift the room's hiss
       const TARGET = 0.08; // ≈ −22 dBFS for what is happening
       const FLOOR_MAX = 0.003; // ≈ −50 dBFS: the hiss may never be lifted above this
       const want = Math.min(8, Math.max(0.5, Math.min(TARGET / this.peak, FLOOR_MAX / Math.max(this.floor, 1e-5))));

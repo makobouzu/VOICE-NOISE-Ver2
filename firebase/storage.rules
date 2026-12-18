@@ -1,13 +1,21 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    function withinLimit(uid) {
+      let lim = /databases/(default)/documents/limits/$(uid);
+      return !firestore.exists(lim)
+        || firestore.get(lim).data.count < 5
+        || firestore.get(lim).data.windowStart + duration.value(1, 'h') <= request.time;
+    }
     match /recordings/{uid}/{file} {
       allow read: if true;
       // 本人のフォルダに、15MB未満の音声のみ。上書き不可
       allow create: if request.auth != null
         && request.auth.uid == uid
         && request.resource.size < 15 * 1024 * 1024
-        && request.resource.contentType.matches('audio/.*');
+        && request.resource.contentType.matches('audio/.*')
+        // 投稿頻度の制限（firestore.rules の limits/{uid} と同じ：1時間の枠で5件まで）
+        && withinLimit(uid);
       // ブラウザからの上書き・削除は不可（音声ファイルは非表示にしても残す）
       allow update, delete: if false;
     }
