@@ -394,3 +394,11 @@ a.iconBtn { color: inherit; text-decoration: none; }
   .dpPlay { width: 60px; height: 60px; color: #fff; font-size: 20px; letter-spacing: 0; }
   .dpNote { margin: 0; font-size: 8.5px; letter-spacing: 0.16em; color: var(--muted); text-align: center; }
 }
+
+/* ---------------------------------------------------------------- mic sensitivity (menu) */
+.menuSens { margin: 0 0 14px; padding: 10px 12px 12px; border: 1px solid var(--line); }
+.menuSens .menuLabel { display: flex; justify-content: space-between; margin: 0 0 8px; }
+.menuSens .menuLabel span { color: var(--muted); letter-spacing: 0.12em; }
+.sensRow { display: flex; align-items: center; gap: 10px; font-size: 9px; letter-spacing: 0.18em; color: var(--muted); }
+.sensRow input[type="range"] { flex: 1; min-width: 0; height: 28px; accent-color: var(--accent); background: transparent; }
+.sensReset { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--line); font-size: 9px; letter-spacing: 0.18em; }

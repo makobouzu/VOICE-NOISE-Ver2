@@ -468,3 +468,11 @@ LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
 - 地図の読み込みで、表示している地域が OpenFreeMap のサーバーに伝わる（国土地理院・Cesium と同じ仕組み）。
 - クレジット：ABOUT に「OpenFreeMap © OpenMapTiles © OpenStreetMap contributors」を表示。
 - 「日本かどうか」の判定（src/lib/config.ts の `inJapan`）は、日本周辺の枠から朝鮮半島・中国沿岸・ロシア極東・サハリン南部を除いたもの。建物（PLATEAU か OSM か）と地面（国土地理院か OpenFreeMap か）の切り替えに使う。
+
+### マイクの音量合わせ（PC とスマホの差をそろえる）
+
+- AI フィルターの直前（worklets/rnnoise-processor.ts）で、入力の音量を自動でそろえる。鳴っている音の大きさ（約 1.5 秒で下がる追従）が −22 dBFS 付近になるよう 0.5〜8 倍の範囲で増減する。
+- ただし部屋の背景雑音（ゆっくり追従する下限）が −50 dBFS を超えるほどは持ち上げない。静かな部屋で雑音が増幅されて NOISE のグリッチが出続けることはない。
+- 下げるときは素早く（音割れ防止）、上げるときはゆっくり（音量の揺れ防止）。上限付近は柔らかく頭打ちにする。
+- 録音される音源・返し（RETURN）・メーター・グリッチの反応がすべて、この合わせた音量にもとづく。
+- 補助：メニューの「MIC SENSITIVITY」で自動の上に −12〜+12 dB を足し引きできる（端末ごとに保存、localStorage `vn-mic-trim`）。「AUTO」ボタンで 0 に戻る。右上に現在の自動倍率を表示。

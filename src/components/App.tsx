@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { audioCtx } from "@/audio/context";
-import { listMics, LiveInput, type CaptureResult, type LiveStats, type MicInfo } from "@/audio/live";
+import { listMics, LiveInput, savedTrim, storeTrim, type CaptureResult, type LiveStats, type MicInfo } from "@/audio/live";
 import { Player } from "@/audio/player";
 import { LEVEL_HZ, MAX_RECORD_SEC, type Mode } from "@/lib/config";
 import { LEAD, STATEMENT } from "@/lib/copy";
@@ -62,7 +62,15 @@ export default function App() {
   const [mics, setMics] = useState<MicInfo[]>([]);
   const [micId, setMicId] = useState("");
   const [monitor, setMonitor] = useState(true);
-  const [stats, setStats] = useState<LiveStats>({ vad: 0, voice: false, inRms: 0, outRms: 0 });
+  const [stats, setStats] = useState<LiveStats>({ vad: 0, voice: false, inRms: 0, outRms: 0, gain: 1 });
+  // manual mic sensitivity (dB) on top of the automatic level; remembered on this device
+  const [trim, setTrimState] = useState(0);
+  useEffect(() => setTrimState(savedTrim()), []);
+  const changeTrim = useCallback((db: number) => {
+    setTrimState(db);
+    if (liveRef.current) liveRef.current.setTrim(db);
+    else storeTrim(db);
+  }, []);
   const [recState, setRecState] = useState<RecState>("idle");
   const [elapsed, setElapsed] = useState(0);
   const [livePath, setLivePath] = useState<PathPoint[]>([]);
@@ -691,6 +699,33 @@ export default function App() {
             <span>ABOUT THE WORK</span>
             <i>→</i>
           </button>
+          <div className="menuSens">
+            <h4 className="menuLabel">
+              MIC SENSITIVITY
+              <span>
+                AUTO{stats.gain > 0 ? ` ×${(stats.gain / Math.pow(10, trim / 20)).toFixed(1)}` : ""}
+                {trim !== 0 ? ` · ${trim > 0 ? "+" : ""}${trim} dB` : ""}
+              </span>
+            </h4>
+            <div className="sensRow">
+              <span>LOW</span>
+              <input
+                type="range"
+                min={-12}
+                max={12}
+                step={1}
+                value={trim}
+                onChange={(e) => changeTrim(Number(e.target.value))}
+                aria-label="Microphone sensitivity, decibels on top of the automatic level"
+              />
+              <span>HIGH</span>
+              {trim !== 0 && (
+                <button className="sensReset" onClick={() => changeTrim(0)}>
+                  AUTO
+                </button>
+              )}
+            </div>
+          </div>
           <h4 className="menuLabel">ARCHIVE — show on map</h4>
           <nav className="seg menuFilter" aria-label="Filter recordings">
             {(["all", "voice", "noise"] as Filter[]).map((f) => (

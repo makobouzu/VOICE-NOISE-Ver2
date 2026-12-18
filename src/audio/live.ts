@@ -7,6 +7,26 @@ export interface LiveStats {
   voice: boolean;
   inRms: number;
   outRms: number;
+  /** total input gain applied before the AI filter (automatic × manual) */
+  gain: number;
+}
+
+const TRIM_KEY = "vn-mic-trim";
+export function storeTrim(db: number) {
+  try {
+    localStorage.setItem(TRIM_KEY, String(Math.max(-12, Math.min(12, Math.round(db)))));
+  } catch {
+    /* private mode */
+  }
+}
+/** manual sensitivity in dB (−12…+12) on top of the automatic level, remembered per device */
+export function savedTrim(): number {
+  try {
+    const v = Number(localStorage.getItem(TRIM_KEY));
+    return Number.isFinite(v) ? Math.max(-12, Math.min(12, v)) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export interface CaptureResult {
@@ -172,6 +192,7 @@ export class LiveInput {
       else if (d?.type === "error" || d?.type === "warn") console.warn("[rnnoise]", d.message);
     };
     this.source.connect(this.node);
+    this.setTrim(savedTrim(), false);
 
     this.dest = ctx.createMediaStreamDestination();
     this.node.connect(this.dest);
@@ -184,8 +205,15 @@ export class LiveInput {
     this.wireMonitor();
   }
 
-  private handleStats(d: { vad: number; voice: number; inRms: number; outRms: number }) {
-    const s: LiveStats = { vad: d.vad, voice: !!d.voice, inRms: d.inRms, outRms: d.outRms };
+  /** manual sensitivity (dB, −12…+12) on top of the automatic level */
+  setTrim(db: number, remember = true) {
+    const v = Math.max(-12, Math.min(12, Math.round(db)));
+    this.node?.port.postMessage({ type: "trim", db: v });
+    if (remember) storeTrim(v);
+  }
+
+  private handleStats(d: { vad: number; voice: number; inRms: number; outRms: number; gain?: number }) {
+    const s: LiveStats = { vad: d.vad, voice: !!d.voice, inRms: d.inRms, outRms: d.outRms, gain: d.gain ?? 1 };
     // feedback guard: sustained very loud processed output while monitoring (≈0.6s)
     if (this.monitorOn && (this.duckGain?.gain.value ?? 1) > 0.5 && s.outRms > 0.22 && s.inRms > 0.25) {
       this.hot++;

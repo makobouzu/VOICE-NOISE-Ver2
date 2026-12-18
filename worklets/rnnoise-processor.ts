@@ -60,6 +60,16 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
   private qWrite = FRAME; // one frame of pre-roll latency
   private qSize = FRAME;
 
+  // ---- automatic input level (before the AI filter) ----------------------------------
+  // Phones deliver a much quieter signal than laptops. Lift it towards a common level, but never
+  // so far that the room's own hiss gets loud (that would read as NOISE everywhere).
+  private agcOn = true;
+  private trim = 1; // manual sensitivity (menu), linear
+  private peak = 0.02; // level of what is happening (fast up, ~1.5 s down)
+  private floor = 0.002; // the room's background hiss (fast down, slow up)
+  private agc = 1; // the gain applied
+  private applied = 1; // last frame's total gain (for click-free ramps)
+
   // stats posted to the main thread
   private statVad = 0;
   private statIn = 0;
@@ -91,6 +101,8 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
       const d = e.data || {};
       if (d.type === "mode") this.mode = d.mode;
       if (d.type === "threshold") this.threshold = d.value;
+      if (d.type === "trim") this.trim = Math.pow(10, (Number(d.db) || 0) / 20);
+      if (d.type === "agc") this.agcOn = !!d.on;
       if (d.type === "dispose") this.dispose();
     };
     if (sampleRate !== 48000) {
@@ -114,6 +126,32 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
     const inBase = this.inPtr >> 2;
     const outBase = this.outPtr >> 2;
     const f = this.frame;
+
+    // automatic level: measure, decide, then apply with a ramp and a soft ceiling
+    let e = 0;
+    for (let i = 0; i < FRAME; i++) e += f[i] * f[i];
+    const rms = Math.sqrt(e / FRAME);
+    this.peak = Math.max(rms, this.peak * 0.9934); // ≈1.5 s release
+    this.floor = rms < this.floor ? this.floor + (rms - this.floor) * 0.2 : this.floor * 1.0003; // ≈ ×2 in 2.3 s
+    if (this.agcOn && this.peak > this.floor * 3 && this.peak > 0.0008) {
+      const TARGET = 0.08; // ≈ −22 dBFS for what is happening
+      const FLOOR_MAX = 0.003; // ≈ −50 dBFS: the hiss may never be lifted above this
+      const want = Math.min(8, Math.max(0.5, Math.min(TARGET / this.peak, FLOOR_MAX / Math.max(this.floor, 1e-5))));
+      // turn down quickly (no clipping), turn up slowly (no pumping)
+      this.agc += (want - this.agc) * (want < this.agc ? 0.3 : 0.012);
+    } else if (!this.agcOn) {
+      this.agc = 1;
+    }
+    const total = this.agc * this.trim;
+    for (let i = 0; i < FRAME; i++) {
+      const g = this.applied + (total - this.applied) * (i / FRAME);
+      let x = f[i] * g;
+      const ax = Math.abs(x);
+      if (ax > 0.8) x = Math.sign(x) * (0.8 + 0.2 * Math.tanh((ax - 0.8) / 0.2)); // soft ceiling
+      f[i] = x;
+    }
+    this.applied = total;
+
     for (let i = 0; i < FRAME; i++) heap[inBase + i] = f[i] * SCALE;
 
     const vad = m._rnnoise_process_frame(this.state, this.outPtr, this.inPtr);
@@ -163,6 +201,7 @@ class RnnoiseProcessor extends AudioWorkletProcessor {
         voice: voiceOn,
         inRms: Math.sqrt(this.statIn / this.statFrames),
         outRms: Math.sqrt(this.statOut / this.statFrames),
+        gain: this.applied,
       });
       this.statVad = 0;
       this.statIn = 0;
