@@ -33,7 +33,10 @@ interface Props {
 export function MenuSheet(p: Props) {
   const { outbox, trim } = p;
   return (
-    <section className="sheet list">
+    <>
+    {/* tap outside the menu to close it */}
+    <div className="menuScrim" onClick={p.onClose} aria-hidden />
+    <section className="sheet list" role="dialog" aria-label="Menu">
       <header>
         <h3>MENU</h3>
         <button className="close" onClick={p.onClose} aria-label="Close">
@@ -117,5 +120,6 @@ export function MenuSheet(p: Props) {
         ))}
       </ul>
     </section>
+    </>
   );
 }
