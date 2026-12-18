@@ -172,7 +172,8 @@ export class CityScene {
     this.you.visible = false;
     this.scene.add(this.you);
 
-    this.loadCity(getOrigin());
+    // the city is loaded where the user is (setOrigin), or on the default area via ensureCity()
+    // when there is no location — never streamed for a place nobody is looking at
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -284,6 +285,7 @@ export class CityScene {
     }
     if (this.city) {
       this.scene.add(this.city.object);
+      if (this.travel) this.city.setDetail?.(2.5);
       console.info(`[city] loading ${this.city.label}`);
     } else {
       fallback(
@@ -339,15 +341,68 @@ export class CityScene {
   }
 
   /** user's live GPS position ("you are here") */
-  setUser(fix: { lat: number; lng: number; acc: number } | null) {
+  setUser(fix: { lat: number; lng: number; acc: number; time?: number; speed?: number | null } | null) {
     if (!fix) {
       this.you.visible = false;
       return;
     }
+    this.trackSpeed(fix);
     const p = toLocal(fix.lat, fix.lng);
     this.you.position.set(p.x, 0, p.z);
     this.you.userData.acc = fix.acc;
     this.you.visible = true;
+  }
+
+  /** load the city where the frame is now, if nothing has been loaded yet (no location) */
+  ensureCity() {
+    if (!this.city) this.loadCity(getOrigin());
+  }
+
+  /* ------------------------------------------------- travel mode (train, car …) */
+  // Moving faster than ~50 km/h: pull the camera back and load coarser buildings, so the city
+  // keeps up instead of streaming detail that is gone a few seconds later.
+  private travel = false;
+  private speedAvg = 0;
+  private lastFix: { lat: number; lng: number; time: number } | null = null;
+  private slowSince = 0;
+  private fastCount = 0;
+  onTravelChange?: (on: boolean) => void;
+  private trackSpeed(f: { lat: number; lng: number; acc: number; time?: number; speed?: number | null }) {
+    const now = f.time ?? Date.now();
+    let v: number | null = f.speed != null && Number.isFinite(f.speed) && f.speed >= 0 ? f.speed : null;
+    if (v === null && this.lastFix) {
+      const dt = (now - this.lastFix.time) / 1000;
+      if (dt >= 0.8 && dt < 30 && f.acc < 100) v = distanceM(this.lastFix, f) / dt;
+    }
+    this.lastFix = { lat: f.lat, lng: f.lng, time: now };
+    if (v === null) return;
+    this.speedAvg += (v - this.speedAvg) * 0.35;
+    const FAST = 13.9; // 50 km/h
+    if (!this.travel) {
+      this.fastCount = this.speedAvg > FAST ? this.fastCount + 1 : 0;
+      if (this.fastCount >= 3) this.setTravel(true);
+    } else if (this.speedAvg < 8) {
+      this.slowSince ||= performance.now();
+      if (performance.now() - this.slowSince > 15000) this.setTravel(false);
+    } else this.slowSince = 0;
+  }
+  private setTravel(on: boolean) {
+    if (this.travel === on) return;
+    this.travel = on;
+    this.slowSince = 0;
+    this.fastCount = 0;
+    this.city?.setDetail?.(on ? 2.5 : 1);
+    if (this.followUser) {
+      const phone = window.innerWidth < 760;
+      // higher and further back while travelling; back to the usual view after
+      const el = THREE.MathUtils.degToRad(on ? 52 : 38);
+      const d = this.camera.position.clone().sub(this.controls.target);
+      const az = Math.atan2(d.x, d.z);
+      this.flyDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+      this.flyDist = on ? (phone ? 760 : 980) : phone ? 360 : 460;
+    }
+    console.info(`[travel] ${on ? "on" : "off"} (${(this.speedAvg * 3.6).toFixed(0)} km/h)`);
+    this.onTravelChange?.(on);
   }
 
   /** move the camera to the user marker */
@@ -469,6 +524,10 @@ export class CityScene {
     if (this.followUser === on) return;
     this.followUser = on;
     if (on) this.controls.autoRotate = false;
+    if (on && this.travel) {
+      this.travel = false; // re-apply the travel view now that the camera follows again
+      this.setTravel(true);
+    }
     this.onFollowChange?.(on);
   }
 
@@ -762,7 +821,7 @@ export class CityScene {
     }
 
     this.controls.update();
-    this.groundMap.update(this.controls.target, camDist, U.uFogFar.value);
+    if (this.city) this.groundMap.update(this.controls.target, camDist, U.uFogFar.value);
     this.cullRecordings(t);
     this.adaptQuality(dt);
     this.city?.update(this.camera, this.controls.target);

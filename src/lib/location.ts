@@ -9,6 +9,8 @@ export interface Fix {
   /** WGS84 ellipsoid height (m), if the device reports it */
   alt: number | null;
   time: number;
+  /** ground speed (m/s) if the device reports it */
+  speed?: number | null;
 }
 
 export type LocStatus = "idle" | "searching" | "gps" | "simulated" | "denied" | "unavailable";
@@ -49,6 +51,7 @@ export class LocationService {
             acc: pos.coords.accuracy,
             alt: pos.coords.altitude,
             time: pos.timestamp,
+            speed: pos.coords.speed,
           };
           // ignore wildly inaccurate fixes once we have a decent one
           if (this.current && f.acc > 150 && this.current.acc < 50) return;

@@ -234,6 +234,10 @@ export function combineWithFill(main: CityHandle, first: CityHandle | null): Cit
       fill.settle?.();
     },
     visibleCount: () => (main.visibleCount?.() ?? 0) + (fillOk ? fill.visibleCount?.() ?? 0 : 0),
+    setDetail(k) {
+      main.setDetail?.(k);
+      fill.setDetail?.(k);
+    },
     freeUnused() {
       main.freeUnused?.();
       fill.freeUnused?.();
@@ -268,6 +272,8 @@ export interface CityHandle {
   swapFill?(next: CityHandle): void;
   /** tiles on screen right now (3D Tiles only) */
   visibleCount?(): number;
+  /** 1 = normal; higher = coarser buildings, fewer downloads (moving fast) */
+  setDetail?(k: number): void;
   /** free cached tiles that are no longer needed and retry failed ones (after a long move) */
   freeUnused?(): void;
   object: THREE.Object3D;
@@ -330,7 +336,8 @@ export function createTilesCity(
   tiles.registerPlugin(reorient);
 
   const phone = window.innerWidth < 760 || window.devicePixelRatio > 2;
-  tiles.errorTarget = opts.fill ? (phone ? 28 : 18) : phone ? 20 : 12;
+  const baseError = opts.fill ? (phone ? 28 : 18) : phone ? 20 : 12;
+  tiles.errorTarget = baseError;
   // The tile cache stops requesting new tiles when it is full (default 0.4 GB, shared by every
   // renderer). Textured PLATEAU buildings fill that quickly → raise it (lower on phones).
   // Only what is inside the camera's far plane (= fog distance, see CityScene) is requested, so a
@@ -570,6 +577,9 @@ export function createTilesCity(
     },
     settle,
     visibleCount: () => tiles.visibleTiles.size,
+    setDetail(k) {
+      tiles.errorTarget = baseError * k;
+    },
     freeUnused() {
       // after a long move: drop the old place's tiles now, so the new place has the whole budget
       tiles.lruCache.unloadUnusedContent();

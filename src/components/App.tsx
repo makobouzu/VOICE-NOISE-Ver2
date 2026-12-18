@@ -119,6 +119,7 @@ export default function App() {
     const s = new CityScene(mountRef.current);
     sceneRef.current = s;
     s.onFollowChange = setFollowing;
+    s.onTravelChange = (on) => flash(on ? "MOVING FAST — WIDER VIEW, LIGHTER CITY" : "BACK TO THE WALKING VIEW", 3500);
     const iv = window.setInterval(() => setHud(s.getStats()), 300);
     return () => {
       window.clearInterval(iv);
@@ -220,22 +221,47 @@ export default function App() {
     const loc = new LocationService();
     locRef.current = loc;
     loc.onStatus(setLocStatus);
+    // the city is built where the user is: wait for the first real fix instead of opening
+    // somewhere else (on a train or indoors the first fix can take a while)
+    const anchor = (f: Fix) => {
+      const s = sceneRef.current;
+      if (!s || anchoredRef.current) return;
+      anchoredRef.current = true;
+      s.setOrigin(f.lat, f.lng, f.alt);
+      s.setUser(f);
+      if (enteredRef.current) {
+        // started without a location: jump to the user once the GPS answers
+        s.flyToUser();
+        s.setFollowUser(true);
+      } else s.frameUser();
+      setLoadStage((st) => (st === "locating" ? "city" : st));
+    };
     loc.subscribe((f) => {
       setFix(f);
+      if (!anchoredRef.current) anchor(f);
       // the scene keeps its frame near the view on its own (see CityScene "shift"),
       // so travelling by train / car just moves the marker — and the camera when following
       sceneRef.current?.setUser(f);
     });
+    loc.onStatus((st) => {
+      // no permission: there is no location to wait for — open on the default area
+      if (st === "denied" && !anchoredRef.current) {
+        sceneRef.current?.ensureCity();
+        setLoadStage((s) => (s === "locating" ? "city" : s));
+      }
+    });
     const first = await loc.start(10000);
-    const s = sceneRef.current;
-    if (first && s) {
-      // build the city at the user's position BEFORE they enter, framed exactly as they will see it
-      s.setOrigin(first.lat, first.lng, first.alt);
-      s.setUser(first);
-      s.frameUser();
-    }
-    setLoadStage("city");
+    if (first) anchor(first);
     return first;
+  }, []);
+  const anchoredRef = useRef(false);
+  const enteredRef = useRef(false);
+  // still searching after a while: offer to start on the default area (the GPS keeps trying)
+  const [offerSkip, setOfferSkip] = useState(false);
+  const startWithoutLocation = useCallback(() => {
+    setOfferSkip(false);
+    sceneRef.current?.ensureCity();
+    setLoadStage((s) => (s === "locating" ? "city" : s));
   }, []);
 
   /* ------------------------------------------------- loading gate (intro) */
@@ -248,6 +274,14 @@ export default function App() {
     sceneRef.current?.setAutoRotate(false);
     void startLocation();
   }, [startLocation]);
+  useEffect(() => {
+    if (loadStage !== "locating") return;
+    const t = window.setTimeout(() => setOfferSkip(true), 15000);
+    return () => window.clearTimeout(t);
+  }, [loadStage]);
+  useEffect(() => {
+    if (locStatus === "unavailable" && loadStage === "locating") setOfferSkip(true);
+  }, [locStatus, loadStage]);
 
   // 2. wait until buildings + streets for the opening view have finished streaming
   useEffect(() => {
@@ -277,11 +311,13 @@ export default function App() {
     if (loadStage !== "ready") return;
     audioCtx(); // unlock audio inside the user gesture (iOS)
     setEntered(true);
+    enteredRef.current = true;
     sceneRef.current?.setAutoRotate(false);
     if (locRef.current?.current) sceneRef.current?.setFollowUser(true); // start in "follow me"
     void startMic();
     const st = locRef.current?.status;
-    if (st === "denied" || st === "unavailable") flash("LOCATION BLOCKED — SHOWING DEFAULT AREA", 5000);
+    if (st === "denied") flash("LOCATION BLOCKED — SHOWING DEFAULT AREA", 5000);
+    else if (!anchoredRef.current) flash("STILL SEARCHING FOR YOUR LOCATION — THE MAP MOVES THERE WHEN FOUND", 6000);
   }, [loadStage, startMic, flash]);
 
   const locate = useCallback(() => {
@@ -1022,12 +1058,17 @@ export default function App() {
               <span className="enterBar" style={{ transform: `scaleX(${loadStage === "locating" ? 0.04 : loadPct / 100})` }} />
               <span className="enterLabel">
                 {loadStage === "locating"
-                  ? "LOCATING YOU…"
+                  ? "SEARCHING FOR YOUR LOCATION…"
                   : loadStage === "city"
                     ? `BUILDING THE CITY  ${String(loadPct).padStart(2, "0")}%`
                     : "ENTER ⟶"}
               </span>
             </button>
+            )}
+            {loadStage === "locating" && offerSkip && (
+              <button className="skipLoc" onClick={startWithoutLocation}>
+                GPS IS SLOW HERE — START WITHOUT LOCATION
+              </button>
             )}
           </div>
         </section>
