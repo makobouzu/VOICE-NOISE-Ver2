@@ -2,6 +2,7 @@
 
 import type { Mode } from "@/lib/config";
 import { LEAD, STATEMENT } from "@/lib/copy";
+import { fullScreenUrl } from "@/lib/embed";
 
 export type LoadStage = "locating" | "city" | "ready";
 
@@ -9,6 +10,8 @@ interface Props {
   /** after ENTER this is the ABOUT view (reopened from the menu) */
   entered: boolean;
   embedded: boolean;
+  /** embedded without microphone permission: listen here, record in a new tab */
+  listenOnly: boolean;
   mode: Mode;
   loadStage: LoadStage;
   loadPct: number;
@@ -49,9 +52,10 @@ export function Intro(p: Props) {
           </li>
         </ul>
         <p className="introHow">Listen live, walk &amp; record — your route becomes a line. Tap a pin to play.</p>
+        {p.listenOnly && !entered && <p className="listenOnly">LISTEN HERE · OPEN FULL SCREEN TO RECORD</p>}
         <p className="notice">
-          🎧 Headphones on · uses mic &amp; location · saved recordings are public
-          {p.embedded && (
+          {p.listenOnly ? "🎧 Headphones on · listening only in this window" : "🎧 Headphones on · uses mic & location · saved recordings are public"}
+          {p.embedded && !p.listenOnly && (
             <>
               {" · "}
               <a href={typeof window !== "undefined" ? window.location.href : "/"} target="_blank" rel="noopener">
@@ -96,9 +100,16 @@ export function Intro(p: Props) {
                 ? "SEARCHING FOR YOUR LOCATION…"
                 : loadStage === "city"
                   ? `BUILDING THE CITY  ${String(p.loadPct).padStart(2, "0")}%`
-                  : "ENTER ⟶"}
+                  : p.listenOnly
+                    ? "LISTEN HERE ⟶"
+                    : "ENTER ⟶"}
             </span>
           </button>
+        )}
+        {p.listenOnly && !entered && (
+          <a className="openFull" href={fullScreenUrl()} target="_blank" rel="noopener">
+            OPEN FULL SCREEN TO RECORD ↗
+          </a>
         )}
         {loadStage === "locating" && p.offerSkip && (
           <button className="skipLoc" onClick={p.onSkipLocation}>

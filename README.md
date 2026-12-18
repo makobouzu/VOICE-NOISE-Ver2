@@ -529,3 +529,23 @@ LAT=35.6905 LNG=139.7005 node scripts/capture-screens.mjs
 - `yarn test`：単体テスト（vitest、33 件）— 投稿制限、地理計算と日本判定、書式、範囲読み込み、送信待ち（偽の IndexedDB）、マイク音量の自動調整（ワークレットを実行）
 - `yarn e2e`：実際の画面を自動操作する確認（12 項目）。`yarn build && yarn start` を起動しておき、別のターミナルで実行。Chrome の場所は自動検出、違う場合は `CHROME_PATH`。
 - `yarn test:rules`：Firestore ルール（投稿制限など）を Firebase エミュレーターで検査。firebase CLI と Java（最新 CLI は Java 25 以上）が必要。
+
+## 18. 埋め込み時の「聴く専用」モード（WIXなど）
+
+WIXなどのiframeにはマイクと位置情報の許可（`allow="microphone; geolocation"`）を付けられません。そのため、マイクが使えない埋め込みでは自動的に「聴く専用」になります。
+
+- 判定（`src/lib/embed.ts`）
+  - Chrome/Edge: `document.permissionsPolicy.allowsFeature("microphone")` で判定する
+  - Safari/Firefox: 親ページが別サイトなら聴く専用とみなす
+- 最初の画面
+  - 「LISTEN HERE · OPEN FULL SCREEN TO RECORD」を表示する
+  - 「LISTEN HERE ⟶」で地図とアーカイブに入る
+  - 「OPEN FULL SCREEN TO RECORD ↗」で新しいタブを開き、そこで録音する
+- 聴く専用のときにしないこと・出さないもの
+  - 位置情報やマイクの許可を求めない
+  - REC/RETURN、メーター、マイク選択、現在地ボタンを出さない
+  - 下書きを復元しない
+- 確認用: `?listen=1` で強制的に聴く専用、`?listen=0` で無効
+
+埋め込みを特定のサイトだけに絞る場合は、`EMBED_ALLOWED_ORIGINS` に次のように指定します（WIXの埋め込みは filesusr.com 経由です）。
+`https://あなたのサイト.com https://*.wixsite.com https://*.filesusr.com`

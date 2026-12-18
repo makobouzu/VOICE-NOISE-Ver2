@@ -23,6 +23,7 @@ import { SaveDialog } from "./SaveDialog";
 import { fmtDate, fmtTime, hhmm, stamp } from "@/lib/format";
 import { useOutbox } from "@/hooks/useOutbox";
 import { useRecordingsFeed } from "@/hooks/useRecordingsFeed";
+import { detectListenOnly } from "@/lib/embed";
 
 type RecState = "idle" | "starting" | "recording" | "review" | "saving";
 type Sheet = "none" | "list" | "detail";
@@ -103,6 +104,9 @@ export default function App() {
   const [following, setFollowing] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [embedded, setEmbedded] = useState(false);
+  // embedded without microphone permission (Wix etc.): map + archive only, recording opens full screen
+  const [listenOnly, setListenOnly] = useState<boolean | null>(null);
+  const listenOnlyRef = useRef(false);
   const [isDemo] = useState(() => typeof location !== "undefined" && new URLSearchParams(location.search).has("demo"));
   useEffect(() => {
     try {
@@ -110,6 +114,9 @@ export default function App() {
     } catch {
       setEmbedded(true); // cross-origin parent
     }
+    const lo = detectListenOnly();
+    listenOnlyRef.current = lo;
+    setListenOnly(lo);
   }, []);
 
   const selected = useMemo(() => recs.find((r) => r.id === selectedId) ?? null, [recs, selectedId]);
@@ -284,9 +291,16 @@ export default function App() {
 
   // 1. ask for the location as soon as the page opens (no gesture needed)
   useEffect(() => {
+    if (listenOnly === null) return;
     sceneRef.current?.setAutoRotate(false);
+    if (listenOnly) {
+      // no location in listen-only mode: open the map on the default area straight away
+      sceneRef.current?.ensureCity();
+      setLoadStage((s) => (s === "locating" ? "city" : s));
+      return;
+    }
     void startLocation();
-  }, [startLocation]);
+  }, [startLocation, listenOnly]);
   useEffect(() => {
     if (loadStage !== "locating") return;
     const t = window.setTimeout(() => setOfferSkip(true), 15000);
@@ -326,6 +340,10 @@ export default function App() {
     setEntered(true);
     enteredRef.current = true;
     sceneRef.current?.setAutoRotate(false);
+    if (listenOnlyRef.current) {
+      flash("LISTENING ONLY HERE — TAP ↗ TO OPEN FULL SCREEN AND RECORD", 5000);
+      return;
+    }
     if (locRef.current?.current) sceneRef.current?.setFollowUser(true); // start in "follow me"
     void startMic();
     const st = locRef.current?.status;
@@ -614,6 +632,7 @@ export default function App() {
     let off = false;
     void (async () => {
       try {
+        if (listenOnlyRef.current) return;
         const d = await loadDraft();
         if (off || !d || recStateRef.current !== "idle") return;
         const queued = await listOutbox().catch(() => []);
@@ -809,7 +828,7 @@ export default function App() {
               </svg>
             </a>
           )}
-          <button
+          {!listenOnly && <button
             className={`iconBtn ${following ? "on" : ""}`}
             onClick={locate}
             aria-label="Follow my location"
@@ -821,7 +840,7 @@ export default function App() {
               <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="1.5" />
               <path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" strokeWidth="1.5" />
             </svg>
-          </button>
+          </button>}
           <button
             className={`iconBtn ${sheet === "list" ? "on" : ""}`}
             onClick={() => setSheet((v) => (v === "list" ? "none" : "list"))}
@@ -917,6 +936,8 @@ export default function App() {
             onClose={() => select(null)}
           />
         )}
+        {!listenOnly && (
+          <>
         <div className="live" aria-live="off">
           <Meter label="AI VOICE" value={stats.vad} hot={stats.voice} />
           <Meter
@@ -937,6 +958,8 @@ export default function App() {
             </select>
           </label>
         )}
+          </>
+        )}
         <div className="modeSwitch" role="radiogroup" aria-label="Recording mode">
           {(["voice", "noise"] as Mode[]).map((m) => (
             <button
@@ -953,6 +976,8 @@ export default function App() {
             </button>
           ))}
         </div>
+        {!listenOnly && (
+          <>
         <div className="dockRow">
           <button
             className={`returnBtn ${monitor ? "on" : ""}`}
@@ -999,6 +1024,8 @@ export default function App() {
             {fmtCoord(last.lat, "N", "S")} {fmtCoord(last.lng, "E", "W")} · {livePath.length} PTS
           </div>
         )}
+          </>
+        )}
       </section>
 
       {/* ---------------- save dialog */}
@@ -1026,6 +1053,7 @@ export default function App() {
         <Intro
           entered={entered}
           embedded={embedded}
+          listenOnly={!!listenOnly}
           mode={mode}
           loadStage={loadStage}
           loadPct={loadPct}
