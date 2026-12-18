@@ -192,8 +192,10 @@ export class CityScene {
   }
 
   /* -------------------------------------------------------------- city */
-  private loadCity(origin: { lat: number; lng: number; alt?: number | null }) {
+  private cityRetry = 0;
+  private loadCity(origin: { lat: number; lng: number; alt?: number | null }, attempt = 0) {
     this.markMove(false);
+    window.clearTimeout(this.cityRetry);
     if (this.city) {
       this.scene.remove(this.city.object);
       this.city.dispose();
@@ -216,6 +218,18 @@ export class CityScene {
         this.camera,
         this.buildingMat,
         (err) => {
+          // a failed start is often temporary (a dropped connection while the access token was
+          // issued or used): start over with a fresh token, twice, before giving up on PLATEAU
+          if (!worldAsset && attempt < 2 && this.city?.kind === "tiles") {
+            const wait = 3000 * (attempt + 1);
+            console.warn(`[city] buildings failed to start, retrying in ${wait / 1000}s (${attempt + 1}/2)`, err);
+            this.cityRetry = window.setTimeout(() => {
+              if (this.disposed) return;
+              const o = getOrigin();
+              this.loadCity({ lat: o.lat, lng: o.lng, alt: null }, attempt + 1);
+            }, wait);
+            return;
+          }
           if (this.city && this.city.kind === "tiles" && !worldAsset && CITY_SOURCE === "cesium") {
             // Japan 3D Buildings unavailable → try Cesium OSM Buildings (worldwide) before giving up
             console.warn("[city] Japan 3D Buildings failed, trying OSM Buildings", err);
@@ -814,6 +828,7 @@ export class CityScene {
 
   dispose() {
     this.disposed = true;
+    window.clearTimeout(this.cityRetry);
     this.maskRT?.dispose();
     cancelAnimationFrame(this.raf);
     window.removeEventListener("resize", this.resize);
