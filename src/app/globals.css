@@ -422,4 +422,10 @@ a.iconBtn { color: inherit; text-decoration: none; }
 
 /* listen-only (embedded without microphone permission) */
 .listenOnly { margin: 4px 0 0; font-size: 11px; letter-spacing: 0.22em; color: var(--accent); }
-.openFull { display: flex; align-items: center; justify-content: center; width: 100%; margin-top: 10px; min-height: 44px; border: 1px solid var(--line); font-size: 10.5px; letter-spacing: 0.22em; color: inherit; text-decoration: none; }
+.openFull { display: flex; align-items: center; justify-content: center; width: 100%; margin-top: 10px; height: 56px; padding: 0 12px; border: 1px solid var(--line); font-size: 10.5px; letter-spacing: 0.22em; color: inherit; text-decoration: none; }
+/* LISTEN HERE and OPEN FULL SCREEN share one width (on wide screens: the wider of the two) */
+.enterGroup { display: flex; flex-direction: column; align-items: stretch; }
+@media (min-width: 760px) {
+  .enterGroup { display: inline-flex; }
+  .enterGroup .enter { width: 100%; }
+}

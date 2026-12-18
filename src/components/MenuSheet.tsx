@@ -25,6 +25,8 @@ interface Props {
   selectedId: string | null;
   onSelect(id: string): void;
   fix: { lat: number; lng: number } | null;
+  /** listen-only embed: no microphone, so no sensitivity setting */
+  listenOnly?: boolean;
 }
 
 /** ≡ menu: about, uploads waiting, battery saver, mic sensitivity, archive filter and list */
@@ -60,6 +62,7 @@ export function MenuSheet(p: Props) {
           {p.saver ? "ON" : "OFF"}
         </button>
       </div>
+      {!p.listenOnly && (
       <div className="menuSens">
         <h4 className="menuLabel">
           MIC SENSITIVITY
@@ -87,6 +90,7 @@ export function MenuSheet(p: Props) {
           )}
         </div>
       </div>
+      )}
       <h4 className="menuLabel">ARCHIVE — show on map</h4>
       <nav className="seg menuFilter" aria-label="Filter recordings">
         {(["all", "voice", "noise"] as Filter[]).map((f) => (

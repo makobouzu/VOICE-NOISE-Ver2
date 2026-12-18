@@ -83,6 +83,7 @@ export function Intro(p: Props) {
             (Xiph.Org)
           </p>
         </details>
+        <div className="enterGroup">
         {entered ? (
           <button className="enter ready" onClick={p.onClose}>
             <span className="enterLabel">BACK TO THE MAP ⟶</span>
@@ -111,6 +112,7 @@ export function Intro(p: Props) {
             OPEN FULL SCREEN TO RECORD ↗
           </a>
         )}
+        </div>
         {loadStage === "locating" && p.offerSkip && (
           <button className="skipLoc" onClick={p.onSkipLocation}>
             GPS IS SLOW HERE — START WITHOUT LOCATION

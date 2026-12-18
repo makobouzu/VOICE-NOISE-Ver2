@@ -869,6 +869,7 @@ export default function App() {
       {/* ---------------- sheets (list / detail) */}
       {sheet === "list" && (
         <MenuSheet
+          listenOnly={!!listenOnly}
           onClose={() => setSheet("none")}
           onAbout={() => {
             setSheet("none");
